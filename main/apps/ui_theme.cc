@@ -219,6 +219,34 @@ int NormalizeIndex(int index) {
     return index;
 }
 
+#ifdef ESP_PLATFORM
+/* 清理旧版固件遗留在 16KB NVS 分区中的 hanzi_online 笔顺缓存（曾占满全部 378 条 NVS
+ * 槽位，导致主题、闹钟等任何新配置均因 ESP_ERR_NVS_NOT_ENOUGH_SPACE 无法落盘）。
+ * 仅删除旧缓存命名空间内的条目，绝不影响 Wi-Fi、设备 UUID、闹钟、音量等用户数据。 */
+void PurgeLegacyHanziOnlineNvs() {
+    nvs_handle_t ro = 0;
+    if (nvs_open("hanzi_online", NVS_READONLY, &ro) != ESP_OK) {
+        return;
+    }
+    size_t used_entries = 0;
+    nvs_get_used_entry_count(ro, &used_entries);
+    nvs_close(ro);
+    if (used_entries == 0) {
+        return;
+    }
+    nvs_handle_t rw = 0;
+    if (nvs_open("hanzi_online", NVS_READWRITE, &rw) == ESP_OK) {
+        esp_err_t err = nvs_erase_all(rw);
+        if (err == ESP_OK) {
+            err = nvs_commit(rw);
+        }
+        nvs_close(rw);
+        ESP_LOGW(kTag, "Purged legacy hanzi_online NVS cache (%u entries, err=%s)",
+                 static_cast<unsigned>(used_entries), esp_err_to_name(err));
+    }
+}
+#endif
+
 }  // namespace
 
 void Initialize() {
@@ -227,6 +255,15 @@ void Initialize() {
     }
     g_initialized = true;
 #ifdef ESP_PLATFORM
+    PurgeLegacyHanziOnlineNvs();
+    nvs_stats_t stats{};
+    if (nvs_get_stats(nullptr, &stats) == ESP_OK) {
+        ESP_LOGI(kTag, "NVS stats: used=%u free=%u total=%u ns=%u",
+                 static_cast<unsigned>(stats.used_entries),
+                 static_cast<unsigned>(stats.free_entries),
+                 static_cast<unsigned>(stats.total_entries),
+                 static_cast<unsigned>(stats.namespace_count));
+    }
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
     if (err == ESP_OK) {
