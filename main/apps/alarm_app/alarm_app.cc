@@ -263,7 +263,22 @@ void AlarmApp::Tick() {
         if (!due.empty()) {
             ringing_ = true;
             ringing_alarm_ = due.back();
+            ring_remind_count_ = 1;
+            next_remind_epoch_ = static_cast<long long>(now) + kRemindIntervalSeconds;
             ++revision_;
+        } else if (ringing_ && next_remind_epoch_ > 0 &&
+                   static_cast<long long>(now) >= next_remind_epoch_) {
+            if (ring_remind_count_ < kMaxRemindCount) {
+                ++ring_remind_count_;
+                next_remind_epoch_ = static_cast<long long>(now) + kRemindIntervalSeconds;
+                due.push_back(ringing_alarm_);
+            } else {
+                ringing_ = false;
+                ring_remind_count_ = 0;
+                next_remind_epoch_ = 0;
+                ++revision_;
+                ESP_LOGI(kTag, "alarm auto-dismissed after %d reminders", kMaxRemindCount);
+            }
         }
         handler = fire_handler_;
     }
@@ -286,12 +301,19 @@ AlarmApp::Alarm AlarmApp::RingingAlarm() const {
     return ringing_alarm_;
 }
 
+int AlarmApp::RingingRemindCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ringing_ ? ring_remind_count_ : 0;
+}
+
 void AlarmApp::DismissRinging() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ringing_ && snooze_fire_epoch_ == 0) {
         return;
     }
     ringing_ = false;
+    ring_remind_count_ = 0;
+    next_remind_epoch_ = 0;
     snooze_fire_epoch_ = 0;
     ++revision_;
 }
@@ -305,6 +327,8 @@ void AlarmApp::SnoozeRinging(int minutes) {
         return;
     }
     ringing_ = false;
+    ring_remind_count_ = 0;
+    next_remind_epoch_ = 0;
     snooze_alarm_ = ringing_alarm_;
     snooze_fire_epoch_ =
         static_cast<long long>(time(nullptr)) + static_cast<long long>(minutes) * 60LL;

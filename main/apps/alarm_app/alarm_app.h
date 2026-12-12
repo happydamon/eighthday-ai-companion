@@ -69,6 +69,7 @@ public:
     // 响铃状态（供桌面全局提醒弹层显示与用户确认/贪睡）
     bool IsRinging() const;
     Alarm RingingAlarm() const;
+    int RingingRemindCount() const;
     void DismissRinging();
     void SnoozeRinging(int minutes = 5);
 
@@ -78,6 +79,8 @@ public:
     static constexpr int kMaxAlarms = 8;
     static constexpr int kMinHour = 0;
     static constexpr int kMaxHour = 23;
+    static constexpr int kRemindIntervalSeconds = 60;
+    static constexpr int kMaxRemindCount = 5;
 
 private:
     AlarmApp() = default;
@@ -94,6 +97,8 @@ private:
     bool loaded_ = false;
     bool ringing_ = false;
     Alarm ringing_alarm_{};
+    int ring_remind_count_ = 0;
+    long long next_remind_epoch_ = 0;
     long long snooze_fire_epoch_ = 0;
     Alarm snooze_alarm_{};
     unsigned revision_ = 0;

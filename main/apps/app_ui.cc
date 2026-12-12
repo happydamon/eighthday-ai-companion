@@ -4281,8 +4281,14 @@ void InstallAlarmHandler() {
         const std::string message = AlarmApp::Format(alarm);
         Application::GetInstance().Schedule([message]() {
             music::MusicApp::Get().DuckForAlert(10000);
+            if (auto* backlight = Board::GetInstance().GetBacklight(); backlight != nullptr) {
+                backlight->RestoreBrightness();
+            }
             Application::GetInstance().Alert("闹钟", message.c_str(), "neutral",
                                              Lang::Sounds::OGG_VIBRATION);
+            // 云端 listen/detect 仅接受唤醒词级别的短文本，触发后由大模型调
+            // self.alarm.manage(action=status) 获取响铃详情并语音提醒用户。
+            Application::GetInstance().PromptVoice("闹钟响了", true);
         });
     });
 #endif
