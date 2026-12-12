@@ -1,0 +1,8 @@
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.12.1
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+[1/2] Building CXX object CMakeFiles\xiaozhi_sim.dir\mcp\sim_mcp.cc.obj
+[2/2] Linking CXX executable xiaozhi_sim.exe
+[OK] d:\project\xiaozhi-esp32\simulator\build\xiaozhi_sim.exe

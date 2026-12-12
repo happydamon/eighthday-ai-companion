@@ -1,0 +1,12 @@
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.12.1
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+-- D:/project/xiaozhi-esp32/simulator/lv_conf.h
+-- Using configuration: D:/project/xiaozhi-esp32/simulator/lv_conf.h
+-- Configuring done (0.2s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/project/xiaozhi-esp32/simulator/build
+[1/1] Linking CXX executable xiaozhi_sim.exe
+[OK] D:\project\xiaozhi-esp32\simulator\build\xiaozhi_sim.exe
