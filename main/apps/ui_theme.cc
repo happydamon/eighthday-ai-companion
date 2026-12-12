@@ -4,7 +4,9 @@
 #include <esp_log.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <mutex>
 
 #ifdef ESP_PLATFORM
 #include <esp_err.h>
@@ -141,8 +143,11 @@ constexpr Palette kPalettes[kThemeCount] = {
     },
 };
 
-int g_current_index = 0;
+std::atomic<int> g_current_index{0};
 bool g_initialized = false;
+#ifdef ESP_PLATFORM
+std::mutex g_nvs_mutex;
+#endif
 
 /* 8×8 Bayer 有序抖动矩阵（64 级亚像素抖动，将 RGB565 16 位渐变平滑到接近 24 位无色带质感） */
 constexpr uint8_t kBayer8[8][8] = {
@@ -172,11 +177,12 @@ float GradientT(int screen_y) {
 }
 
 void RebuildBackgroundTile() {
-    if (g_bg_tile_theme == g_current_index && g_bg_tile_dsc.data != nullptr) {
+    const int cur = g_current_index.load(std::memory_order_acquire);
+    if (g_bg_tile_theme == cur && g_bg_tile_dsc.data != nullptr) {
         return;
     }
-    g_bg_tile_theme = g_current_index;
-    const Palette& p = kPalettes[g_current_index];
+    g_bg_tile_theme = cur;
+    const Palette& p = kPalettes[cur];
 
     const float r1 = static_cast<float>((p.bg_top >> 16) & 0xFFu);
     const float g1 = static_cast<float>((p.bg_top >> 8) & 0xFFu);
@@ -271,61 +277,61 @@ void Initialize() {
         err = nvs_get_i32(handle, kNvsThemeKey, &saved);
         nvs_close(handle);
         if (err == ESP_OK && saved >= 0 && saved < kThemeCount) {
-            g_current_index = static_cast<int>(saved);
+            g_current_index.store(static_cast<int>(saved), std::memory_order_release);
         } else {
-            g_current_index = 0;
+            g_current_index.store(0, std::memory_order_release);
             ESP_LOGI(kTag, "NVS(%s/%s) missing or out of range (err=%s, val=%ld), fallback to 0",
                      kNvsNamespace, kNvsThemeKey, esp_err_to_name(err), static_cast<long>(saved));
         }
     } else {
-        g_current_index = 0;
+        g_current_index.store(0, std::memory_order_release);
         ESP_LOGI(kTag, "NVS(%s) not ready (%s), fallback to default theme 0", kNvsNamespace,
                  esp_err_to_name(err));
     }
 #else
     if (const char* env = std::getenv("XZS_THEME"); env != nullptr && env[0] != '\0') {
-        g_current_index = NormalizeIndex(std::atoi(env));
+        g_current_index.store(NormalizeIndex(std::atoi(env)), std::memory_order_release);
     } else {
-        g_current_index = 0;
+        g_current_index.store(0, std::memory_order_release);
     }
 #endif
     RebuildBackgroundTile();
-    ESP_LOGI(kTag, "UI theme initialized: [%d] %s", g_current_index,
-             kPalettes[g_current_index].name);
+    const int cur = g_current_index.load(std::memory_order_acquire);
+    ESP_LOGI(kTag, "UI theme initialized: [%d] %s", cur, kPalettes[cur].name);
 }
 
-int CurrentIndex() { return g_current_index; }
+int CurrentIndex() { return g_current_index.load(std::memory_order_acquire); }
 
-ThemeId CurrentId() { return static_cast<ThemeId>(g_current_index); }
+ThemeId CurrentId() { return static_cast<ThemeId>(CurrentIndex()); }
 
-const Palette& Current() { return kPalettes[g_current_index]; }
+const Palette& Current() { return kPalettes[CurrentIndex()]; }
 
 const Palette& PaletteAt(int index) { return kPalettes[NormalizeIndex(index)]; }
 
-const char* CurrentName() { return kPalettes[g_current_index].name; }
+const char* CurrentName() { return kPalettes[CurrentIndex()].name; }
 
 const char* NameAt(int index) { return kPalettes[NormalizeIndex(index)].name; }
 
 bool SetTheme(int index, bool persist) {
     const int next = NormalizeIndex(index);
-    const bool changed = (next != g_current_index);
-    g_current_index = next;
+    const int prev = g_current_index.exchange(next, std::memory_order_acq_rel);
+    const bool changed = (next != prev);
 #ifdef ESP_PLATFORM
     if (persist) {
+        std::lock_guard<std::mutex> lock(g_nvs_mutex);
         nvs_handle_t handle = 0;
         esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
         if (err == ESP_OK) {
-            err = nvs_set_i32(handle, kNvsThemeKey, static_cast<int32_t>(g_current_index));
+            err = nvs_set_i32(handle, kNvsThemeKey, static_cast<int32_t>(next));
             if (err == ESP_OK) {
                 err = nvs_commit(handle);
             }
             nvs_close(handle);
             if (err != ESP_OK) {
-                ESP_LOGW(kTag, "NVS save (%s/%s=%d) failed: %s", kNvsNamespace, kNvsThemeKey,
-                         g_current_index, esp_err_to_name(err));
+                ESP_LOGW(kTag, "NVS save (%s/%s=%d) failed: %s", kNvsNamespace, kNvsThemeKey, next,
+                         esp_err_to_name(err));
             } else {
-                ESP_LOGI(kTag, "NVS committed (%s/%s=%d)", kNvsNamespace, kNvsThemeKey,
-                         g_current_index);
+                ESP_LOGI(kTag, "NVS committed (%s/%s=%d)", kNvsNamespace, kNvsThemeKey, next);
             }
         } else {
             ESP_LOGW(kTag, "nvs_open(%s, RW) failed: %s", kNvsNamespace, esp_err_to_name(err));
@@ -335,15 +341,14 @@ bool SetTheme(int index, bool persist) {
     (void)persist;
 #endif
     if (changed) {
-        RebuildBackgroundTile();
-        ESP_LOGI(kTag, "UI theme switched -> [%d] %s", g_current_index,
-                 kPalettes[g_current_index].name);
+        /* 仅在 LVGL 线程调用 BackgroundImage() 时重建抖动平铺图，避免跨线程写入像素缓冲。 */
+        ESP_LOGI(kTag, "UI theme switched -> [%d] %s", next, kPalettes[next].name);
     }
     return changed;
 }
 
 int CycleTheme() {
-    const int next = (g_current_index + 1) % kThemeCount;
+    const int next = (CurrentIndex() + 1) % kThemeCount;
     SetTheme(next, true);
     return next;
 }
@@ -354,7 +359,7 @@ const lv_image_dsc_t* BackgroundImage() {
 }
 
 lv_color_t NotchAtY(int screen_y) {
-    const Palette& p = kPalettes[g_current_index];
+    const Palette& p = kPalettes[CurrentIndex()];
     const float t = GradientT(screen_y);
     const float r1 = static_cast<float>((p.bg_top >> 16) & 0xFFu);
     const float g1 = static_cast<float>((p.bg_top >> 8) & 0xFFu);

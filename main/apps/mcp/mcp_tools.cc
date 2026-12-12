@@ -140,6 +140,7 @@ void RegisterAllTools(Registry& registry) {
     RegisterWeatherTools(registry);
     RegisterHanziTools(registry);
     RegisterMusicTools(registry);
+    RegisterThemeTools(registry);
 }
 
 void SleepMs(int ms) {

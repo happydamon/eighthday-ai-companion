@@ -100,6 +100,7 @@ void RegisterAlarmTools(Registry& registry);
 void RegisterWeatherTools(Registry& registry);
 void RegisterHanziTools(Registry& registry);
 void RegisterMusicTools(Registry& registry);
+void RegisterThemeTools(Registry& registry);
 
 /* 一次性注册全部应用工具 */
 void RegisterAllTools(Registry& registry);

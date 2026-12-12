@@ -44,6 +44,10 @@ void McpServer::AddCommonTools() {
 
     // Backup the original tools list and restore it after adding the common tools.
     auto original_tools = std::move(tools_);
+    auto has_original_tool = [&original_tools](const char* name) {
+        return std::any_of(original_tools.begin(), original_tools.end(),
+                           [name](const auto& tool) { return tool->name() == name; });
+    };
     auto& board = Board::GetInstance();
 
     // Do not add custom tools here.
@@ -88,7 +92,7 @@ void McpServer::AddCommonTools() {
 
 #ifdef HAVE_LVGL
     auto display = board.GetDisplay();
-    if (display && display->GetTheme() != nullptr) {
+    if (display && display->GetTheme() != nullptr && !has_original_tool("self.screen.set_theme")) {
         AddTool("self.screen.set_theme",
                 "Set the theme of the screen. The theme can be `light` or `dark`.",
                 PropertyList({Property("theme", kPropertyTypeString)}),

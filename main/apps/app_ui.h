@@ -26,6 +26,9 @@ void SetFontResolver(FontResolver resolver);
 using ReconfigureWifiCallback = std::function<void()>;
 void SetReconfigureWifiCallback(ReconfigureWifiCallback callback);
 
+// 线程安全地请求按当前 ui_theme 重建全部页面（可供 MCP 语音工具跨线程调用）。
+void RequestThemeRefresh();
+
 }  // namespace AppUi
 
 #endif  // APP_UI_H

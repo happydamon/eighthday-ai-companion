@@ -13,6 +13,7 @@
 #include "weather_app.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -4208,7 +4209,13 @@ void SyncRingModal() {
 }
 
 /* ================= 统一业务心跳（500ms） ================= */
+std::atomic<bool> g_theme_external_refresh{false};
+void TriggerThemeRebuild();
+
 void AppTick(lv_timer_t*) {
+    if (g_theme_external_refresh.exchange(false, std::memory_order_acq_rel)) {
+        TriggerThemeRebuild();
+    }
     static uint32_t s_tick_count = 0;
     ++s_tick_count;
 
@@ -4483,6 +4490,7 @@ void ResetAllWidgetPointersForTheme() {
 
 void AsyncRebuildForTheme(void*) {
     g_theme_rebuild_pending = false;
+    g_theme_external_refresh.store(false, std::memory_order_release);
     UiManager::GetInstance().RebuildAllPages(ResetAllWidgetPointersForTheme, ui_theme::BgBottom());
     RefreshStatusBars(QueryDeviceInfo());
 }
@@ -4513,6 +4521,16 @@ void SetFontResolver(FontResolver resolver) { g_font_resolver = resolver; }
 
 void SetReconfigureWifiCallback(ReconfigureWifiCallback callback) {
     g_reconfigure_wifi_cb = std::move(callback);
+}
+
+void RequestThemeRefresh() {
+    g_theme_external_refresh.store(true, std::memory_order_release);
+#ifdef ESP_PLATFORM
+    if (Display* display = Board::GetInstance().GetDisplay(); display != nullptr) {
+        DisplayLockGuard lock(display);
+        TriggerThemeRebuild();
+    }
+#endif
 }
 
 void Initialize(lv_obj_t* root, const lv_font_t* font) {
