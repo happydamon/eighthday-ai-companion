@@ -123,7 +123,8 @@ bool EspHttpGet(const std::string& url, std::string& body, std::string& error) {
 
 class HttpStreamReader : public StreamReader {
 public:
-    explicit HttpStreamReader(std::unique_ptr<Http> http) : http_(std::move(http)) {}
+    explicit HttpStreamReader(std::unique_ptr<Http> http)
+        : http_(std::move(http)), body_length_(http_ ? http_->GetBodyLength() : 0) {}
 
     int Read(uint8_t* buffer, int size) override {
         if (http_ == nullptr) {
@@ -136,6 +137,8 @@ public:
         return *result;
     }
 
+    size_t ContentLength() const override { return body_length_; }
+
     void Close() override {
         if (http_ != nullptr) {
             http_->Close();
@@ -145,6 +148,7 @@ public:
 
 private:
     std::unique_ptr<Http> http_;
+    size_t body_length_ = 0;
 };
 
 std::string ResolveRedirectUrl(const std::string& current_url, const std::string& location) {

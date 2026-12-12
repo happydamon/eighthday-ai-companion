@@ -1344,6 +1344,8 @@ void MusicApp::PlayStream(const Request& request) {
         return;
     }
 
+    const size_t stream_content_length = reader->ContentLength();
+
     Mp3Decoder decoder;
     if (!decoder.Open()) {
         reader->Close();
@@ -1525,6 +1527,19 @@ void MusicApp::PlayStream(const Request& request) {
                     static_cast<size_t>(current_index_) < tracks_.size() &&
                     tracks_[static_cast<size_t>(current_index_)].duration_s > 0) {
                     duration_ms_ = tracks_[static_cast<size_t>(current_index_)].duration_s * 1000;
+                }
+                if (duration_ms_ <= 0 && stream_content_length > 0 && decoder.bitrate_kbps() > 0) {
+                    const uint64_t est_ms = (static_cast<uint64_t>(stream_content_length) * 8ULL) /
+                                            static_cast<uint64_t>(decoder.bitrate_kbps());
+                    if (est_ms >= 5000ULL && est_ms <= 7200000ULL) {
+                        duration_ms_ = static_cast<int>(est_ms);
+                        if (current_index_ >= 0 &&
+                            static_cast<size_t>(current_index_) < tracks_.size() &&
+                            tracks_[static_cast<size_t>(current_index_)].duration_s <= 0) {
+                            tracks_[static_cast<size_t>(current_index_)].duration_s =
+                                duration_ms_ / 1000;
+                        }
+                    }
                 }
                 ++revision_;
                 if (!announced_playing && status_ == Status::kBuffering) {

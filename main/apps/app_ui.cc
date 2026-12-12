@@ -380,15 +380,6 @@ lv_obj_t* MakeDot(lv_obj_t* parent, lv_color_t color, int size) {
     return MakeRect(parent, size, size, color, LV_RADIUS_CIRCLE);
 }
 
-lv_obj_t* MakeIconButton(lv_obj_t* parent, const char* sym, lv_color_t color, lv_event_cb_t cb,
-                         void* user, int size = 38) {
-    lv_obj_t* b = MakeCard(parent, size, size, ui_theme::kRadiusControl);
-    EnableClick(b, cb, user);
-    lv_obj_t* i = MakeIcon20(b, sym, color);
-    lv_obj_center(i);
-    return b;
-}
-
 lv_obj_t* MakePrimaryButton(lv_obj_t* parent, int w, int h, const char* text, lv_event_cb_t cb,
                             void* user, int radius = ui_theme::kRadiusInset) {
     lv_obj_t* b = MakeRect(parent, w, h, ui_theme::AccentForest(), radius);
@@ -413,7 +404,7 @@ lv_obj_t* MakeGhostButton(lv_obj_t* parent, int w, int h, const char* text, lv_e
 /* 返回胶囊：浅明半透薄荷白（无毛玻璃），箭头与文字清晰居中 */
 lv_obj_t* MakeBackButton(lv_obj_t* parent, lv_event_cb_t cb) {
     lv_obj_t* b = MakeRect(parent, 78, 36, ui_theme::HeaderChipBg(), ui_theme::kRadiusPill,
-                           ui_theme::kHeaderChipOpa);
+                           ui_theme::HeaderChipOpa());
     lv_obj_set_style_border_width(b, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(b, ui_theme::HeaderChipBorder(), 0);
     lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
@@ -464,7 +455,7 @@ lv_obj_t* MakeSwitch(lv_obj_t* parent, bool on, lv_event_cb_t cb) {
     lv_obj_set_style_border_color(sw, on ? ui_theme::AccentForest() : ui_theme::BorderCard(), 0);
     lv_obj_set_style_border_opa(sw, LV_OPA_COVER, 0);
     lv_obj_add_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t* knob = MakeRect(sw, 20, 20, ui_theme::BgCard(), LV_RADIUS_CIRCLE);
+    lv_obj_t* knob = MakeRect(sw, 20, 20, ui_theme::TextInverse(), LV_RADIUS_CIRCLE);
     lv_obj_set_style_border_width(knob, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(knob, ui_theme::BorderCard(), 0);
     lv_obj_set_style_border_opa(knob, LV_OPA_COVER, 0);
@@ -664,8 +655,11 @@ void RegisterClock(lv_obj_t* time_label, lv_obj_t* date_label) {
     }
 }
 
-/* 顶部状态栏（y=0..38）：透明透出鼠尾草浅绿渐变，左右严格内缩 48px 避开物理圆角 */
-lv_obj_t* CreateStatusBar(lv_obj_t* parent) {
+void OnCycleTheme(lv_event_t*);
+
+/* 顶部状态栏（y=0..38）：透明透出顶部渐变，左右严格内缩 48px 避开物理圆角。
+ * show_theme_dot=true 时在状态栏最左侧显示极简圆形主题色点按钮（点击按 0→5 循环切换 6 套主题）。 */
+lv_obj_t* CreateStatusBar(lv_obj_t* parent, bool show_theme_dot = false) {
     lv_obj_t* bar = MakeRect(parent, ui_theme::kScreenW, ui_theme::kStatusBarH, ui_theme::BgTop(),
                              0, LV_OPA_TRANSP);
     lv_obj_set_pos(bar, 0, 0);
@@ -674,30 +668,46 @@ lv_obj_t* CreateStatusBar(lv_obj_t* parent) {
     lv_obj_set_style_border_color(bar, ui_theme::StatusbarDivider(), 0);
     lv_obj_set_style_border_opa(bar, ui_theme::kStatusbarDividerOpa, 0);
 
-    lv_obj_t* clock = MakeText(bar, "--:--", ui_theme::TextPrimary(), TextSize::kSmall, false);
-    lv_obj_align(clock, LV_ALIGN_LEFT_MID, ui_theme::kCornerSafeX, 0);
+    int clock_x = ui_theme::kCornerSafeX;
+    if (show_theme_dot) {
+        /* 28×28 易触控隐形热区 + 居中 16×16 主题强调色圆点（白细边，零阴影） */
+        lv_obj_t* hit = MakeRect(bar, 28, 28, ui_theme::BgCard(), LV_RADIUS_CIRCLE, LV_OPA_TRANSP);
+        lv_obj_align(hit, LV_ALIGN_LEFT_MID, ui_theme::kCornerSafeX - 6, 0);
+        EnableClick(hit, OnCycleTheme, nullptr);
 
-    lv_obj_t* dot = MakeDot(bar, ui_theme::AccentForest(), 7);
-    lv_obj_align(dot, LV_ALIGN_LEFT_MID, 106, 0);
+        lv_obj_t* swatch = MakeRect(hit, 16, 16, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(swatch, 2, 0);
+        lv_obj_set_style_border_color(swatch, ui_theme::TextInverse(), 0);
+        lv_obj_set_style_border_opa(swatch, LV_OPA_COVER, 0);
+        lv_obj_center(swatch);
+        clock_x = ui_theme::kCornerSafeX + 26;
+    }
 
-    lv_obj_t* st = MakeText(bar, "待命", ui_theme::TextPrimary(), TextSize::kSmall, false);
-    lv_obj_align(st, LV_ALIGN_LEFT_MID, 118, 0);
+    const lv_color_t sb_fg = ui_theme::TextStatusBar();
+    lv_obj_t* clock = MakeText(bar, "--:--", sb_fg, TextSize::kSmall, false);
+    lv_obj_align(clock, LV_ALIGN_LEFT_MID, clock_x, 0);
 
-    lv_obj_t* wifi = MakeIcon20(bar, MATERIAL_SYMBOLS_WIFI, ui_theme::TextPrimary());
+    lv_obj_t* dot = MakeDot(bar, ui_theme::Accent(), 7);
+    lv_obj_align(dot, LV_ALIGN_LEFT_MID, clock_x + 56, 0);
+
+    lv_obj_t* st = MakeText(bar, "待命", sb_fg, TextSize::kSmall, false);
+    lv_obj_align(st, LV_ALIGN_LEFT_MID, clock_x + 68, 0);
+
+    lv_obj_t* wifi = MakeIcon20(bar, MATERIAL_SYMBOLS_WIFI, sb_fg);
     lv_obj_align(wifi, LV_ALIGN_RIGHT_MID, -112, 0);
 
-    /* 电池图标（深林炭灰细框 + 森林绿填充）+ 电量百分比，全部在 x <= 432 内 */
+    /* 电池图标 + 电量百分比，全部在 x <= 432 内 */
     lv_obj_t* bat = MakeRect(bar, 24, 12, ui_theme::BgCard(), 3, LV_OPA_TRANSP);
     lv_obj_set_style_border_width(bat, 1, 0);
-    lv_obj_set_style_border_color(bat, ui_theme::TextPrimary(), 0);
+    lv_obj_set_style_border_color(bat, sb_fg, 0);
     lv_obj_set_style_border_opa(bat, LV_OPA_COVER, 0);
     lv_obj_align(bat, LV_ALIGN_RIGHT_MID, -82, 0);
     lv_obj_t* fill = MakeRect(bat, 18, 6, ui_theme::AccentForest(), 1);
     lv_obj_align(fill, LV_ALIGN_LEFT_MID, 2, 0);
-    lv_obj_t* nub = MakeRect(bar, 2, 5, ui_theme::TextPrimary(), 1);
+    lv_obj_t* nub = MakeRect(bar, 2, 5, sb_fg, 1);
     lv_obj_align_to(nub, bat, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
 
-    lv_obj_t* bat_pct = MakeText(bar, "", ui_theme::TextPrimary(), TextSize::kSmall, false);
+    lv_obj_t* bat_pct = MakeText(bar, "", sb_fg, TextSize::kSmall, false);
     lv_obj_align(bat_pct, LV_ALIGN_RIGHT_MID, -ui_theme::kCornerSafeX, 0);
 
     StatusBarSlot slot{clock, dot, st, wifi, fill, bat_pct};
@@ -741,7 +751,8 @@ void RefreshStatusBars(const LiveDeviceInfo& info) {
             SetLabelIfChanged(
                 s.wifi, info.wifi_connected ? MATERIAL_SYMBOLS_WIFI : MATERIAL_SYMBOLS_WIFI_OFF);
             lv_obj_set_style_text_color(
-                s.wifi, info.wifi_connected ? ui_theme::TextPrimary() : ui_theme::TextSecondary(),
+                s.wifi,
+                info.wifi_connected ? ui_theme::TextStatusBar() : ui_theme::TextStatusBarMuted(),
                 0);
         }
         if (s.bat_fill != nullptr && lv_obj_is_valid(s.bat_fill)) {
@@ -770,7 +781,7 @@ void CreateHeader(lv_obj_t* parent, const char* title, lv_event_cb_t right_cb = 
     lv_obj_t* back = MakeBackButton(parent, OnBack);
     lv_obj_set_pos(back, ui_theme::kPagePadX, 46);
 
-    lv_obj_t* t = MakeText(parent, title, ui_theme::TextPrimary(), TextSize::kTitle, true);
+    lv_obj_t* t = MakeText(parent, title, ui_theme::TextStatusBar(), TextSize::kTitle, true);
     lv_obj_set_width(t, 240);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
@@ -778,7 +789,7 @@ void CreateHeader(lv_obj_t* parent, const char* title, lv_event_cb_t right_cb = 
 
     if (right_cb != nullptr && right_icon != nullptr) {
         lv_obj_t* rb = MakeRect(parent, 36, 36, ui_theme::HeaderChipBg(), ui_theme::kRadiusPill,
-                                ui_theme::kHeaderChipOpa);
+                                ui_theme::HeaderChipOpa());
         lv_obj_set_style_border_width(rb, ui_theme::kBorderW, 0);
         lv_obj_set_style_border_color(rb, ui_theme::HeaderChipBorder(), 0);
         lv_obj_set_style_border_opa(rb, LV_OPA_COVER, 0);
@@ -786,6 +797,161 @@ void CreateHeader(lv_obj_t* parent, const char* title, lv_event_cb_t right_cb = 
         lv_obj_t* ic = MakeIcon20(rb, right_icon, ui_theme::TextPrimary());
         lv_obj_center(ic);
         lv_obj_set_pos(rb, ui_theme::kScreenW - ui_theme::kPagePadX - 36, 46);
+    }
+}
+
+/* ---------------- 清晰 LVGL 矢量天气图标（零位图、零阴影，一眼辨识） ---------------- */
+enum class WeatherGlyphKind : int {
+    kNone = 0,
+    kSun = 1,
+    kPartly = 2,
+    kCloud = 3,
+    kRain = 4,
+    kSnow = 5,
+    kStorm = 6,
+};
+
+WeatherGlyphKind WeatherCodeToKind(int code) {
+    if (code < 0) {
+        return WeatherGlyphKind::kNone;
+    }
+    if (code == 0) {
+        return WeatherGlyphKind::kSun;
+    }
+    if (code == 1 || code == 2) {
+        return WeatherGlyphKind::kPartly;
+    }
+    if (code >= 95) {
+        return WeatherGlyphKind::kStorm;
+    }
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+        return WeatherGlyphKind::kSnow;
+    }
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+        return WeatherGlyphKind::kRain;
+    }
+    return WeatherGlyphKind::kCloud;
+}
+
+lv_obj_t* CreateWeatherGlyphSlot(lv_obj_t* parent, int size) {
+    lv_obj_t* slot = lv_obj_create(parent);
+    Reset(slot);
+    lv_obj_set_size(slot, size, size);
+    lv_obj_remove_flag(slot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(slot, nullptr);
+    return slot;
+}
+
+void DrawWeatherCloud(lv_obj_t* slot, int s, int ox, int oy, int scale_pct, lv_color_t col) {
+    auto sc = [s, scale_pct](int v) { return std::max(2, (v * s * scale_pct) / 3600); };
+    const int base_w = sc(24);
+    const int base_h = sc(10);
+    const int puff_l = sc(12);
+    const int puff_r = sc(15);
+    lv_obj_t* p1 = MakeRect(slot, puff_l, puff_l, col, LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(p1, ox + sc(2), oy + sc(4));
+    lv_obj_t* p2 = MakeRect(slot, puff_r, puff_r, col, LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(p2, ox + sc(9), oy);
+    lv_obj_t* base = MakeRect(slot, base_w, base_h, col, LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(base, ox, oy + sc(7));
+}
+
+void SetWeatherGlyph(lv_obj_t* slot, int wmo_code, int size) {
+    if (slot == nullptr || !lv_obj_is_valid(slot)) {
+        return;
+    }
+    const WeatherGlyphKind kind = WeatherCodeToKind(wmo_code);
+    const int tag = static_cast<int>(kind) * 64 + size;
+    if (reinterpret_cast<intptr_t>(lv_obj_get_user_data(slot)) == tag) {
+        return;
+    }
+    lv_obj_set_user_data(slot, reinterpret_cast<void*>(static_cast<intptr_t>(tag)));
+    lv_obj_clean(slot);
+    if (kind == WeatherGlyphKind::kNone) {
+        return;
+    }
+
+    auto px = [size](int v) { return (v * size + 18) / 36; };
+    const lv_color_t sun_col = lv_color_hex(0xF0A432);
+    const lv_color_t sun_halo = lv_color_hex(0xF8D58B);
+    const lv_color_t cloud_col = lv_color_hex(0x7496AE);
+    const lv_color_t cloud_back = lv_color_hex(0x9BB6C9);
+    const lv_color_t rain_col = lv_color_hex(0x4A90D9);
+    const lv_color_t snow_col = lv_color_hex(0x63A9E0);
+    const lv_color_t bolt_col = lv_color_hex(0xF0A432);
+
+    switch (kind) {
+        case WeatherGlyphKind::kSun: {
+            /* 暖黄太阳圆心 + 4 向短光芒 + 柔和光圈，清晰醒目 */
+            const int ray_l = std::max(3, px(6));
+            const int ray_t = std::max(2, px(3));
+            lv_obj_t* r_top = MakeRect(slot, ray_t, ray_l, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_align(r_top, LV_ALIGN_TOP_MID, 0, px(1));
+            lv_obj_t* r_bot = MakeRect(slot, ray_t, ray_l, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_align(r_bot, LV_ALIGN_BOTTOM_MID, 0, -px(1));
+            lv_obj_t* r_l = MakeRect(slot, ray_l, ray_t, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_align(r_l, LV_ALIGN_LEFT_MID, px(1), 0);
+            lv_obj_t* r_r = MakeRect(slot, ray_l, ray_t, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_align(r_r, LV_ALIGN_RIGHT_MID, -px(1), 0);
+
+            const int halo_d = std::max(10, px(20));
+            lv_obj_t* halo = MakeRect(slot, halo_d, halo_d, sun_halo, LV_RADIUS_CIRCLE);
+            lv_obj_center(halo);
+            const int core_d = std::max(8, px(15));
+            lv_obj_t* core = MakeRect(slot, core_d, core_d, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_center(core);
+            break;
+        }
+        case WeatherGlyphKind::kPartly: {
+            /* 右上暖黄太阳 + 前景柔和白云（多云） */
+            const int sun_d = std::max(7, px(14));
+            lv_obj_t* sun = MakeRect(slot, sun_d, sun_d, sun_col, LV_RADIUS_CIRCLE);
+            lv_obj_set_pos(sun, px(16), px(3));
+            DrawWeatherCloud(slot, size, px(4), px(12), 100, cloud_col);
+            break;
+        }
+        case WeatherGlyphKind::kCloud: {
+            /* 双层柔雾云朵（阴天/雾） */
+            DrawWeatherCloud(slot, size, px(10), px(7), 82, cloud_back);
+            DrawWeatherCloud(slot, size, px(4), px(13), 100, cloud_col);
+            break;
+        }
+        case WeatherGlyphKind::kRain: {
+            /* 云朵 + 3 滴清晰蓝雨滴 */
+            DrawWeatherCloud(slot, size, px(5), px(4), 100, cloud_col);
+            const int dw = std::max(2, px(3));
+            const int dh = std::max(4, px(7));
+            for (int i = 0; i < 3; ++i) {
+                lv_obj_t* drop = MakeRect(slot, dw, dh, rain_col, LV_RADIUS_CIRCLE);
+                lv_obj_set_pos(drop, px(9 + i * 7), px(24 + (i == 1 ? 3 : 0)));
+            }
+            break;
+        }
+        case WeatherGlyphKind::kSnow: {
+            /* 冰蓝云朵 + 3 颗雪花圆点 */
+            DrawWeatherCloud(slot, size, px(5), px(4), 100, cloud_back);
+            const int d = std::max(3, px(5));
+            for (int i = 0; i < 3; ++i) {
+                lv_obj_t* fl = MakeRect(slot, d, d, snow_col, LV_RADIUS_CIRCLE);
+                lv_obj_set_pos(fl, px(8 + i * 7), px(25 + (i == 1 ? 3 : 0)));
+            }
+            break;
+        }
+        case WeatherGlyphKind::kStorm: {
+            /* 深灰云朵 + 醒目暖黄闪电 */
+            DrawWeatherCloud(slot, size, px(5), px(4), 100, lv_color_hex(0x5E7488));
+            const int bw = std::max(3, px(6));
+            const int bh = std::max(3, px(5));
+            lv_obj_t* b1 = MakeRect(slot, bw, bh, bolt_col, 2);
+            lv_obj_set_pos(b1, px(15), px(22));
+            lv_obj_t* b2 = MakeRect(slot, bw, bh, bolt_col, 2);
+            lv_obj_set_pos(b2, px(13), px(26));
+            lv_obj_t* b3 = MakeRect(slot, std::max(2, px(4)), std::max(3, px(5)), bolt_col, 2);
+            lv_obj_set_pos(b3, px(15), px(29));
+            break;
+        }
+        default:
+            break;
     }
 }
 
@@ -799,14 +965,12 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info);
 void OpenVolumeModal();
 void CloseVolumeModal();
 
-/* ================= 首页（鼠尾草纸感票据风） ================= */
+/* ================= 首页（纸感票据风 · 4 主题实时切换） ================= */
 lv_obj_t* g_home_orb = nullptr;
 lv_obj_t* g_home_ring = nullptr;
 lv_obj_t* g_home_online_stamp = nullptr;
 lv_obj_t* g_home_online_label = nullptr;
 lv_obj_t* g_home_ai_title = nullptr;
-lv_obj_t* g_home_ai_sub = nullptr;
-lv_obj_t* g_home_ai_dot = nullptr;
 lv_obj_t* g_home_ai_stamp = nullptr;
 lv_obj_t* g_home_ai_stamp_label = nullptr;
 lv_obj_t* g_home_weather_city = nullptr;
@@ -829,27 +993,25 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
     if (g_home_online_stamp != nullptr && lv_obj_is_valid(g_home_online_stamp)) {
         ui_theme::ApplyPaperStamp(
             g_home_online_stamp,
-            info.wifi_connected ? ui_theme::AccentForestSoft() : ui_theme::BgCardInset(),
-            info.wifi_connected ? ui_theme::AccentForestBorder() : ui_theme::BorderDashed());
+            info.wifi_connected ? ui_theme::AccentSoft() : ui_theme::BgCardInset(),
+            info.wifi_connected ? ui_theme::AccentBorder() : ui_theme::BorderDashed());
     }
     if (g_home_online_label != nullptr && lv_obj_is_valid(g_home_online_label)) {
         SetLabelIfChanged(g_home_online_label, info.wifi_connected ? "在线" : "离线");
         lv_obj_set_style_text_color(
             g_home_online_label,
-            info.wifi_connected ? ui_theme::AccentForest() : ui_theme::TextSecondary(), 0);
+            info.wifi_connected ? ui_theme::Accent() : ui_theme::TextSecondary(), 0);
     }
 
     const char* title = "小智正在待命";
-    const char* sub = "待命 · 点击开始对话";
     const char* stamp_txt = "待命";
-    lv_color_t stamp_bg = ui_theme::AccentForestSoft();
-    lv_color_t stamp_bd = ui_theme::AccentForestBorder();
-    lv_color_t stamp_fg = ui_theme::AccentForest();
-    lv_color_t orb_col = ui_theme::AccentForest();
+    lv_color_t stamp_bg = ui_theme::AccentSoft();
+    lv_color_t stamp_bd = ui_theme::AccentBorder();
+    lv_color_t stamp_fg = ui_theme::Accent();
+    lv_color_t orb_col = ui_theme::Accent();
 
     if (info.listening) {
         title = "小智正在聆听…";
-        sub = "请直接说话 · 点印章可结束";
         stamp_txt = "聆听中";
         stamp_bg = ui_theme::AccentApricotSoft();
         stamp_bd = ui_theme::AccentApricotBorder();
@@ -857,7 +1019,6 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
         orb_col = ui_theme::Danger();
     } else if (std::strcmp(info.state_text, "回复中") == 0) {
         title = "小智正在回答…";
-        sub = "回复中 · 点印章可随时打断";
         stamp_txt = "回答中";
         stamp_bg = ui_theme::TileMistBg();
         stamp_bd = ui_theme::BorderCard();
@@ -865,7 +1026,6 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
         orb_col = ui_theme::TileMistFg();
     } else if (std::strcmp(info.state_text, "连接中") == 0) {
         title = "正在连接云端…";
-        sub = "请稍候";
         stamp_txt = "连接中";
         stamp_bg = ui_theme::AccentApricotSoft();
         stamp_bd = ui_theme::AccentApricotBorder();
@@ -873,7 +1033,6 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
         orb_col = ui_theme::AccentApricot();
     } else if (!info.wifi_connected) {
         title = "网络未连接";
-        sub = "请点上方设置检查 Wi-Fi";
         stamp_txt = "离线";
         stamp_bg = ui_theme::BgCardInset();
         stamp_bd = ui_theme::BorderDashed();
@@ -883,10 +1042,6 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
 
     if (g_home_ai_title != nullptr && lv_obj_is_valid(g_home_ai_title)) {
         SetLabelIfChanged(g_home_ai_title, title);
-        SetLabelIfChanged(g_home_ai_sub, sub);
-    }
-    if (g_home_ai_dot != nullptr && lv_obj_is_valid(g_home_ai_dot)) {
-        lv_obj_set_style_bg_color(g_home_ai_dot, orb_col, 0);
     }
     if (g_home_orb != nullptr && lv_obj_is_valid(g_home_orb)) {
         lv_obj_set_style_bg_color(g_home_orb, orb_col, 0);
@@ -944,7 +1099,7 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
 
 void CreateHomePage(lv_obj_t* parent) {
     AddBackground(parent);
-    CreateStatusBar(parent);
+    CreateStatusBar(parent, true);
 
     /* ---------- 1. 纯白纸感票据主卡（y=46..182, 444×136） ---------- */
     constexpr int kHeroX = ui_theme::kPagePadX;
@@ -956,11 +1111,11 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_obj_t* hero = MakeCard(parent, kHeroW, kHeroH, ui_theme::kRadiusHero);
     lv_obj_set_pos(hero, kHeroX, kHeroY);
 
-    /* 左侧超大时钟数字（48px，深林炭灰 #2B3630） */
+    /* 左侧超大时钟数字（48px，主字色） */
     lv_obj_t* clock = MakeDigits(hero, "--:--", ui_theme::TextPrimary(), 48);
     lv_obj_align(clock, LV_ALIGN_TOP_LEFT, 18, 22);
 
-    /* 右侧冷调天气内嵌卡（#EBF2F6 + 1px #DCE5DF，圆角 14px，点击进天气页） */
+    /* 右侧柔和天气内嵌卡（点击进天气页） */
     lv_obj_t* weather = MakeRect(hero, 152, 68, ui_theme::BgCardCool(), ui_theme::kRadiusInset);
     lv_obj_set_style_border_width(weather, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(weather, ui_theme::BorderCard(), 0);
@@ -974,9 +1129,9 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_label_set_long_mode(g_home_weather_city, LV_LABEL_LONG_DOT);
     lv_obj_align(g_home_weather_city, LV_ALIGN_TOP_LEFT, 10, 7);
 
-    g_home_weather_icon =
-        MakeIcon20(weather, MATERIAL_SYMBOLS_BRIGHTNESS_6, ui_theme::TileMistFg());
-    lv_obj_align(g_home_weather_icon, LV_ALIGN_TOP_RIGHT, -8, 6);
+    g_home_weather_icon = CreateWeatherGlyphSlot(weather, 24);
+    lv_obj_align(g_home_weather_icon, LV_ALIGN_TOP_RIGHT, -8, 5);
+    SetWeatherGlyph(g_home_weather_icon, 1, 24);
 
     g_home_weather_temp = MakeDigits(weather, "--°", ui_theme::TextPrimary(), 24);
     lv_obj_align(g_home_weather_temp, LV_ALIGN_BOTTOM_LEFT, 10, -7);
@@ -988,74 +1143,57 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_label_set_long_mode(g_home_weather_desc, LV_LABEL_LONG_DOT);
     lv_obj_align(g_home_weather_desc, LV_ALIGN_BOTTOM_RIGHT, -10, -9);
 
-    /* 票据中间虚线分隔 + 两侧半圆模切缺口（匹配渐变中段 #CDE2D6） */
+    /* 票据中间虚线分隔 + 两侧半圆模切缺口（随当前主题渐变 Y 自动插值匹配） */
     static const lv_point_precise_t kHomeDividerPts[2] = {{12, 0}, {kHeroW - 12, 0}};
-    AddTicketDivider(hero, parent, kHeroX, kHeroY, kHeroW, kHeroDividerY, ui_theme::NotchHome(),
-                     kHomeDividerPts);
+    AddTicketDivider(hero, parent, kHeroX, kHeroY, kHeroW, kHeroDividerY,
+                     ui_theme::NotchAtY(kHeroY + kHeroDividerY), kHomeDividerPts);
 
-    /* 底部票根区：左侧森林绿日期 + 右侧轻量纸印章（设置 / 在线） */
-    lv_obj_t* date =
-        MakeText(hero, "--月--日 · --", ui_theme::AccentForest(), TextSize::kSmall, false);
+    /* 底部票根区：左侧主题强调色日期 + 右侧在线状态纸印章 */
+    lv_obj_t* date = MakeText(hero, "--月--日 · --", ui_theme::Accent(), TextSize::kSmall, false);
     lv_obj_align(date, LV_ALIGN_BOTTOM_LEFT, 18, -10);
     RegisterClock(clock, date);
     RefreshClocks(true);
 
-    lv_obj_t* settings_stamp = MakeRect(hero, 54, 24, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
-    ui_theme::ApplyPaperStamp(settings_stamp, ui_theme::BgCardInset(), ui_theme::BorderDashed());
-    lv_obj_align(settings_stamp, LV_ALIGN_BOTTOM_RIGHT, -78, -7);
-    EnableClick(settings_stamp, OnNavTo, const_cast<char*>("settings"));
-    lv_obj_t* settings_lbl =
-        MakeText(settings_stamp, "设置", ui_theme::TextSecondary(), TextSize::kSmall, true);
-    lv_obj_center(settings_lbl);
-
-    g_home_online_stamp = MakeRect(hero, 54, 24, ui_theme::AccentForestSoft(), LV_RADIUS_CIRCLE);
-    ui_theme::ApplyPaperStamp(g_home_online_stamp, ui_theme::AccentForestSoft(),
-                              ui_theme::AccentForestBorder());
+    g_home_online_stamp = MakeRect(hero, 56, 24, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    ui_theme::ApplyPaperStamp(g_home_online_stamp, ui_theme::AccentSoft(),
+                              ui_theme::AccentBorder());
     lv_obj_align(g_home_online_stamp, LV_ALIGN_BOTTOM_RIGHT, -16, -7);
     g_home_online_label =
-        MakeText(g_home_online_stamp, "在线", ui_theme::AccentForest(), TextSize::kSmall, true);
+        MakeText(g_home_online_stamp, "在线", ui_theme::Accent(), TextSize::kSmall, true);
     lv_obj_center(g_home_online_label);
 
-    /* ---------- 2. 纯白悬浮胶囊待命条（y=192..250, 444×58） ---------- */
-    lv_obj_t* ai = MakeCard(parent, kHeroW, 58, ui_theme::kRadiusPill);
+    /* ---------- 2. 纯白悬浮胶囊待命条（y=192..248, 444×56，精简单行不拥挤） ---------- */
+    lv_obj_t* ai = MakeCard(parent, kHeroW, 56, ui_theme::kRadiusPill);
     lv_obj_set_pos(ai, kHeroX, 192);
     EnableClick(ai, OnNavTo, const_cast<char*>("ai"));
 
-    /* 左侧森林绿状态核心圆（外圈浅绿柔环 36px + 实心森林绿 16px） */
-    g_home_ring = MakeRect(ai, 36, 36, ui_theme::AccentForestSoft(), LV_RADIUS_CIRCLE);
-    lv_obj_align(g_home_ring, LV_ALIGN_LEFT_MID, 11, 0);
-    g_home_orb = MakeRect(g_home_ring, 16, 16, ui_theme::AccentForest(), LV_RADIUS_CIRCLE);
+    /* 左侧主题强调色状态核心圆（外圈浅柔环 34px + 实心强调色 14px） */
+    g_home_ring = MakeRect(ai, 34, 34, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    lv_obj_align(g_home_ring, LV_ALIGN_LEFT_MID, 12, 0);
+    g_home_orb = MakeRect(g_home_ring, 14, 14, ui_theme::Accent(), LV_RADIUS_CIRCLE);
     lv_obj_center(g_home_orb);
 
+    /* 单行垂直居中，清爽留白 */
     g_home_ai_title = MakeText(ai, "小智正在待命", ui_theme::TextPrimary(), TextSize::kBody, false);
-    lv_obj_set_width(g_home_ai_title, 244);
+    lv_obj_set_width(g_home_ai_title, 248);
     lv_label_set_long_mode(g_home_ai_title, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_home_ai_title, LV_ALIGN_TOP_LEFT, 58, 9);
+    lv_obj_align(g_home_ai_title, LV_ALIGN_LEFT_MID, 58, 0);
 
-    g_home_ai_dot = MakeDot(ai, ui_theme::AccentForest(), 6);
-    lv_obj_align(g_home_ai_dot, LV_ALIGN_BOTTOM_LEFT, 58, -14);
-    g_home_ai_sub =
-        MakeText(ai, "待命 · 点击开始对话", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_set_width(g_home_ai_sub, 232);
-    lv_label_set_long_mode(g_home_ai_sub, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_home_ai_sub, LV_ALIGN_BOTTOM_LEFT, 70, -9);
-
-    /* 右侧状态纸印章（点印章快捷启停语音对话）+ 极简森林绿右箭头 */
-    g_home_ai_stamp = MakeRect(ai, 62, 24, ui_theme::AccentForestSoft(), LV_RADIUS_CIRCLE);
-    ui_theme::ApplyPaperStamp(g_home_ai_stamp, ui_theme::AccentForestSoft(),
-                              ui_theme::AccentForestBorder());
+    /* 右侧状态纸印章（点印章快捷启停语音对话）+ 主题色右箭头 */
+    g_home_ai_stamp = MakeRect(ai, 62, 24, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    ui_theme::ApplyPaperStamp(g_home_ai_stamp, ui_theme::AccentSoft(), ui_theme::AccentBorder());
     lv_obj_align(g_home_ai_stamp, LV_ALIGN_RIGHT_MID, -36, 0);
     EnableClick(g_home_ai_stamp, OnAiMic, nullptr);
     lv_obj_clear_flag(g_home_ai_stamp, LV_OBJ_FLAG_EVENT_BUBBLE);
     g_home_ai_stamp_label =
-        MakeText(g_home_ai_stamp, "待命", ui_theme::AccentForest(), TextSize::kSmall, true);
+        MakeText(g_home_ai_stamp, "待命", ui_theme::Accent(), TextSize::kSmall, true);
     lv_obj_center(g_home_ai_stamp_label);
 
-    lv_obj_t* ai_chev =
-        MakeIcon20(ai, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, ui_theme::AccentForest());
+    lv_obj_t* ai_chev = MakeIcon20(ai, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, ui_theme::Accent());
     lv_obj_align(ai_chev, LV_ALIGN_RIGHT_MID, -10, 0);
 
-    /* ---------- 3. 底部 2×3 北欧低饱和粉彩六宫格（y=260..462） ---------- */
+    /* ---------- 3. 底部 2×3 低饱和粉彩六宫格（计时器/闹钟/天气/在线音乐/学写字/设置） ----------
+     */
     struct TileSpec {
         const char* icon;
         const char* title;
@@ -1065,8 +1203,6 @@ void CreateHomePage(lv_obj_t* parent) {
         lv_obj_t** badge_slot;
     };
     const TileSpec tiles[6] = {
-        {MATERIAL_SYMBOLS_CHAT_BUBBLE, "AI 对话", "ai", ui_theme::TileSageFg(),
-         ui_theme::TileSageBg(), nullptr},
         {MATERIAL_SYMBOLS_SCHEDULE, "计时器", "timer", ui_theme::TileApricotFg(),
          ui_theme::TileApricotBg(), &g_home_badge_timer},
         {MATERIAL_SYMBOLS_ALARM, "闹钟", "alarm", ui_theme::TileButterFg(),
@@ -1077,6 +1213,8 @@ void CreateHomePage(lv_obj_t* parent) {
          ui_theme::TileMintBg(), &g_home_badge_music},
         {MATERIAL_SYMBOLS_EDIT_SQUARE, "学写字", "hanzi", ui_theme::TileEucalyptusFg(),
          ui_theme::TileEucalyptusBg(), nullptr},
+        {MATERIAL_SYMBOLS_SETTINGS, "设置", "settings", ui_theme::TileSageFg(),
+         ui_theme::TileSageBg(), nullptr},
     };
     for (int i = 0; i < 6; ++i) {
         const int col = i % 3;
@@ -1087,23 +1225,36 @@ void CreateHomePage(lv_obj_t* parent) {
         constexpr int tile_w = (total_w - gap_x * 2) / 3;
         constexpr int tile_h = 96;
         const int x = margin_x + col * (tile_w + gap_x);
-        const int y = 260 + row * (tile_h + ui_theme::kGridGapY);
+        const int y = 258 + row * (tile_h + ui_theme::kGridGapY);
 
         lv_obj_t* tile = MakeCard(parent, tile_w, tile_h, ui_theme::kRadiusCard);
+        if (ui_theme::IsDark()) {
+            lv_obj_set_style_bg_color(tile, ui_theme::BgTileCard(), 0);
+            lv_obj_set_style_border_color(tile, ui_theme::BorderTileCard(), 0);
+        }
         lv_obj_set_pos(tile, x, y);
         EnableClick(tile, OnNavTo, const_cast<char*>(tiles[i].page));
 
-        lv_obj_t* icon_box = MakeRect(tile, 42, 42, tiles[i].bg, ui_theme::kRadiusTileIcon);
+        const lv_color_t box_bg = ui_theme::IsDark() ? ui_theme::TileDarkIconBg() : tiles[i].bg;
+        const lv_color_t icon_fg = ui_theme::IsDark() ? ui_theme::TileDarkIconFg() : tiles[i].fg;
+        lv_obj_t* icon_box = MakeRect(tile, 42, 42, box_bg, ui_theme::kRadiusTileIcon);
         lv_obj_align(icon_box, LV_ALIGN_TOP_MID, 0, 14);
-        lv_obj_t* ic = MakeIcon20(icon_box, tiles[i].icon, tiles[i].fg);
-        lv_obj_center(ic);
+        if (std::strcmp(tiles[i].page, "weather") == 0) {
+            lv_obj_t* wg = CreateWeatherGlyphSlot(icon_box, 26);
+            lv_obj_center(wg);
+            SetWeatherGlyph(wg, 1, 26);
+        } else {
+            lv_obj_t* ic = MakeIcon20(icon_box, tiles[i].icon, icon_fg);
+            lv_obj_center(ic);
+        }
 
         lv_obj_t* tt =
             MakeText(tile, tiles[i].title, ui_theme::TextPrimary(), TextSize::kBody, true);
         lv_obj_align(tt, LV_ALIGN_BOTTOM_MID, 0, -13);
 
         if (tiles[i].badge_slot != nullptr) {
-            lv_obj_t* badge = MakeText(tile, "", tiles[i].fg, TextSize::kSmall, false);
+            const lv_color_t badge_fg = ui_theme::IsDark() ? ui_theme::Accent() : tiles[i].fg;
+            lv_obj_t* badge = MakeText(tile, "", badge_fg, TextSize::kSmall, false);
             lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -8, 6);
             *(tiles[i].badge_slot) = badge;
         }
@@ -1702,8 +1853,8 @@ void CreateTimerPage(lv_obj_t* parent) {
     lv_obj_center(g_timer_state);
 
     static const lv_point_precise_t kTimerDivPts[2] = {{14, 0}, {kCardW - 14, 0}};
-    AddTicketDivider(ticket, parent, kCardX, kCardY, kCardW, kDivY, ui_theme::NotchTimer(),
-                     kTimerDivPts);
+    AddTicketDivider(ticket, parent, kCardX, kCardY, kCardW, kDivY,
+                     ui_theme::NotchAtY(kCardY + kDivY), kTimerDivPts);
 
     /* 下半部票据存根：设定时长 + 微调步进器 */
     lv_obj_t* stub_lbl =
@@ -1763,30 +1914,37 @@ constexpr int kAlarmRowHeight = 66;
 constexpr int kAlarmRowGap = 8;
 
 lv_obj_t* g_alarm_list = nullptr;
-lv_obj_t* g_alarm_note = nullptr;
-lv_obj_t* g_alarm_stamp = nullptr;
-lv_obj_t* g_alarm_stamp_label = nullptr;
 lv_obj_t* g_alarm_empty = nullptr;
 lv_obj_t* g_alarm_editor = nullptr;
-lv_obj_t* g_alarm_edit_time = nullptr;
+lv_obj_t* g_alarm_edit_hour_lbl = nullptr;
+lv_obj_t* g_alarm_edit_min_lbl = nullptr;
+lv_obj_t* g_alarm_edit_label_lbl = nullptr;
 lv_obj_t* g_alarm_edit_title = nullptr;
 lv_obj_t* g_alarm_repeat_btns[3] = {};
 lv_obj_t* g_alarm_repeat_labels[3] = {};
-constexpr std::uint8_t kRepeatMasks[3] = {0x00, 0x3E, 0x41};
-constexpr const char* kRepeatNames[3] = {"每天", "工作日", "周末"};
+constexpr std::uint8_t kRepeatMasks[3] = {0x00, 0x3E, 0x80};
+constexpr const char* kRepeatNames[3] = {"每天", "工作日", "单次"};
+constexpr int kAlarmLabelPresetCount = 6;
+constexpr const char* kAlarmLabelPresets[kAlarmLabelPresetCount] = {"新闹钟", "起床", "喝水",
+                                                                    "提醒",   "运动", "睡觉"};
 
 std::uint64_t g_alarm_edit_id = 0;
 int g_alarm_edit_hour = 7;
 int g_alarm_edit_minute = 0;
 std::uint8_t g_alarm_edit_mask = 0;
+std::string g_alarm_edit_label = "新闹钟";
+int g_alarm_label_idx = 0;
 unsigned g_alarm_revision = 0xFFFFFFFFu;
 
 void AlarmEditorRender() {
-    if (g_alarm_edit_time != nullptr && lv_obj_is_valid(g_alarm_edit_time)) {
-        char buf[12];
-        std::snprintf(buf, sizeof(buf), "%02d:%02d", g_alarm_edit_hour, g_alarm_edit_minute);
-        SetLabelIfChanged(g_alarm_edit_time, buf);
-    }
+    char hbuf[8];
+    char mbuf[8];
+    std::snprintf(hbuf, sizeof(hbuf), "%02d", g_alarm_edit_hour);
+    std::snprintf(mbuf, sizeof(mbuf), "%02d", g_alarm_edit_minute);
+    SetLabelIfChanged(g_alarm_edit_hour_lbl, hbuf);
+    SetLabelIfChanged(g_alarm_edit_min_lbl, mbuf);
+    SetLabelIfChanged(g_alarm_edit_label_lbl,
+                      g_alarm_edit_label.empty() ? "新闹钟" : g_alarm_edit_label.c_str());
     SetLabelIfChanged(g_alarm_edit_title, g_alarm_edit_id != 0 ? "编辑闹钟" : "添加闹钟");
     for (int i = 0; i < 3; ++i) {
         if (g_alarm_repeat_btns[i] == nullptr || !lv_obj_is_valid(g_alarm_repeat_btns[i])) {
@@ -1795,13 +1953,12 @@ void AlarmEditorRender() {
         const bool active = (i == 0 && (g_alarm_edit_mask == 0 || g_alarm_edit_mask == 0x7F)) ||
                             (i > 0 && g_alarm_edit_mask == kRepeatMasks[i]);
         lv_obj_set_style_bg_color(g_alarm_repeat_btns[i],
-                                  active ? ui_theme::AccentForestSoft() : ui_theme::BgBottom(), 0);
-        lv_obj_set_style_border_color(
-            g_alarm_repeat_btns[i], active ? ui_theme::AccentForest() : ui_theme::BorderCard(), 0);
+                                  active ? ui_theme::AccentSoft() : ui_theme::BgBottom(), 0);
+        lv_obj_set_style_border_color(g_alarm_repeat_btns[i],
+                                      active ? ui_theme::Accent() : ui_theme::BorderCard(), 0);
         if (g_alarm_repeat_labels[i] != nullptr && lv_obj_is_valid(g_alarm_repeat_labels[i])) {
-            lv_obj_set_style_text_color(
-                g_alarm_repeat_labels[i],
-                active ? ui_theme::AccentForest() : ui_theme::TextSecondary(), 0);
+            lv_obj_set_style_text_color(g_alarm_repeat_labels[i],
+                                        active ? ui_theme::Accent() : ui_theme::TextSecondary(), 0);
         }
     }
 }
@@ -1826,16 +1983,14 @@ void AlarmEditorShow(std::uint64_t id) {
         g_alarm_edit_hour = target->hour;
         g_alarm_edit_minute = target->minute;
         g_alarm_edit_mask = target->weekday_mask;
+        g_alarm_edit_label = target->label.empty() ? "新闹钟" : target->label;
         g_alarm_edit_id = target->id;
     } else {
-        struct tm tmv{};
-        if (LocalTimeNow(tmv)) {
-            g_alarm_edit_hour = (tmv.tm_hour + 1) % 24;
-        } else {
-            g_alarm_edit_hour = 7;
-        }
+        g_alarm_edit_hour = 7;
         g_alarm_edit_minute = 0;
         g_alarm_edit_mask = 0;
+        g_alarm_edit_label = "新闹钟";
+        g_alarm_label_idx = 0;
         g_alarm_edit_id = 0;
     }
     AlarmEditorRender();
@@ -1857,6 +2012,12 @@ void OnAlarmMinuteStep(lv_event_t* e) {
     AlarmEditorRender();
 }
 
+void OnAlarmLabelCycle(lv_event_t*) {
+    g_alarm_label_idx = (g_alarm_label_idx + 1) % kAlarmLabelPresetCount;
+    g_alarm_edit_label = kAlarmLabelPresets[g_alarm_label_idx];
+    AlarmEditorRender();
+}
+
 void OnAlarmRepeatSelect(lv_event_t* e) {
     const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     if (idx >= 0 && idx < 3) {
@@ -1869,11 +2030,12 @@ void OnAlarmEditorCancel(lv_event_t*) { AlarmEditorHide(); }
 
 void OnAlarmEditorSave(lv_event_t*) {
     AlarmApp& app = AlarmApp::GetInstance();
+    const std::string lbl = g_alarm_edit_label.empty() ? "闹钟" : g_alarm_edit_label;
     if (g_alarm_edit_id != 0) {
-        app.UpdateById(g_alarm_edit_id, g_alarm_edit_hour, g_alarm_edit_minute, "",
+        app.UpdateById(g_alarm_edit_id, g_alarm_edit_hour, g_alarm_edit_minute, lbl,
                        g_alarm_edit_mask);
     } else {
-        app.Add(g_alarm_edit_hour, g_alarm_edit_minute, "", g_alarm_edit_mask);
+        app.Add(g_alarm_edit_hour, g_alarm_edit_minute, lbl, g_alarm_edit_mask);
     }
     AlarmEditorHide();
     AlarmRender();
@@ -1927,12 +2089,8 @@ void AlarmRender() {
     static const lv_point_precise_t kAlarmVDivPts[2] = {{0, 0}, {0, 36}};
     constexpr int kRowW = ui_theme::kScreenW - ui_theme::kPagePadX * 2;
 
-    int enabled_count = 0;
     for (size_t i = 0; i < alarms.size(); ++i) {
         const auto& alarm = alarms[i];
-        if (alarm.enabled) {
-            ++enabled_count;
-        }
         lv_obj_t* card = MakeCard(g_alarm_list, kRowW, kAlarmRowHeight, ui_theme::kRadiusCard);
         lv_obj_set_pos(card, 0, static_cast<int>(i) * (kAlarmRowHeight + kAlarmRowGap));
         EnableClick(card, OnAlarmEdit, reinterpret_cast<void*>(static_cast<uintptr_t>(alarm.id)));
@@ -1985,41 +2143,6 @@ void AlarmRender() {
         lv_obj_t* del_ic = MakeIcon20(del, MATERIAL_SYMBOLS_DELETE, ui_theme::TextSecondary());
         lv_obj_center(del_ic);
     }
-
-    if (g_alarm_note != nullptr && lv_obj_is_valid(g_alarm_note)) {
-        if (alarms.empty()) {
-            SetLabelIfChanged(g_alarm_note, "0 个闹钟已开启 · 点击下方添加");
-        } else {
-            const int mins = app.MinutesToNext();
-            char buf[96];
-            if (mins > 0) {
-                if (mins >= 60) {
-                    std::snprintf(buf, sizeof(buf), "%d 个开启 · %d小时%d分后响铃", enabled_count,
-                                  mins / 60, mins % 60);
-                } else {
-                    std::snprintf(buf, sizeof(buf), "%d 个开启 · %d分钟后响铃", enabled_count,
-                                  mins);
-                }
-            } else {
-                std::snprintf(buf, sizeof(buf), "共 %d 个闹钟 · 全部已关闭",
-                              static_cast<int>(alarms.size()));
-            }
-            SetLabelIfChanged(g_alarm_note, buf);
-        }
-    }
-    if (g_alarm_stamp != nullptr && lv_obj_is_valid(g_alarm_stamp)) {
-        const bool has_on = enabled_count > 0;
-        lv_obj_set_style_bg_color(
-            g_alarm_stamp, has_on ? ui_theme::AccentForestSoft() : ui_theme::BgCardInset(), 0);
-        lv_obj_set_style_border_color(
-            g_alarm_stamp, has_on ? ui_theme::AccentForestBorder() : ui_theme::BorderCard(), 0);
-        if (g_alarm_stamp_label != nullptr && lv_obj_is_valid(g_alarm_stamp_label)) {
-            SetLabelIfChanged(g_alarm_stamp_label, has_on ? "已设闹钟" : "未设闹钟");
-            lv_obj_set_style_text_color(
-                g_alarm_stamp_label, has_on ? ui_theme::AccentForest() : ui_theme::TextSecondary(),
-                0);
-        }
-    }
 }
 
 void CreateAlarmPage(lv_obj_t* parent) {
@@ -2029,46 +2152,17 @@ void CreateAlarmPage(lv_obj_t* parent) {
 
     constexpr int kCardW = ui_theme::kScreenW - ui_theme::kPagePadX * 2;
 
-    /* 顶部纯白摘要卡片（黄油图标块 + 实时时钟 + 状态印章） */
-    lv_obj_t* summary = MakeCard(parent, kCardW, 68, ui_theme::kRadiusCard);
-    lv_obj_set_pos(summary, ui_theme::kPagePadX, 90);
-
-    lv_obj_t* icon_box =
-        MakeRect(summary, 42, 42, ui_theme::TileButterBg(), ui_theme::kRadiusTileIcon);
-    lv_obj_align(icon_box, LV_ALIGN_LEFT_MID, 14, 0);
-    lv_obj_t* ai = MakeIcon20(icon_box, MATERIAL_SYMBOLS_ALARM, ui_theme::TileButterFg());
-    lv_obj_center(ai);
-
-    lv_obj_t* now = MakeDigits(summary, "--:--", ui_theme::TextPrimary(), 28);
-    lv_obj_align(now, LV_ALIGN_TOP_LEFT, 68, 8);
-    RegisterClock(now, nullptr);
-    RefreshClocks(true);
-
-    g_alarm_note =
-        MakeText(summary, "0 个闹钟已开启", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_set_width(g_alarm_note, 260);
-    lv_label_set_long_mode(g_alarm_note, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_alarm_note, LV_ALIGN_BOTTOM_LEFT, 68, -10);
-
-    g_alarm_stamp = MakeRect(summary, 76, 26, ui_theme::BgCardInset(), ui_theme::kRadiusPill);
-    lv_obj_set_style_border_width(g_alarm_stamp, ui_theme::kBorderW, 0);
-    lv_obj_set_style_border_color(g_alarm_stamp, ui_theme::BorderCard(), 0);
-    lv_obj_set_style_border_opa(g_alarm_stamp, LV_OPA_COVER, 0);
-    lv_obj_align(g_alarm_stamp, LV_ALIGN_RIGHT_MID, -14, 0);
-    g_alarm_stamp_label =
-        MakeText(g_alarm_stamp, "未设闹钟", ui_theme::TextSecondary(), TextSize::kSmall, true);
-    lv_obj_center(g_alarm_stamp_label);
-
+    /* 直接展示闹钟列表（去掉顶部多余的模拟时钟摘要卡） */
     g_alarm_list = lv_obj_create(parent);
     Reset(g_alarm_list);
-    lv_obj_set_pos(g_alarm_list, ui_theme::kPagePadX, 168);
-    lv_obj_set_size(g_alarm_list, kCardW, 228);
+    lv_obj_set_pos(g_alarm_list, ui_theme::kPagePadX, 92);
+    lv_obj_set_size(g_alarm_list, kCardW, 302);
     lv_obj_add_flag(g_alarm_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(g_alarm_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(g_alarm_list, LV_SCROLLBAR_MODE_OFF);
 
-    g_alarm_empty = MakeCard(parent, kCardW, 88, ui_theme::kRadiusCard);
-    lv_obj_set_pos(g_alarm_empty, ui_theme::kPagePadX, 184);
+    g_alarm_empty = MakeCard(parent, kCardW, 96, ui_theme::kRadiusCard);
+    lv_obj_set_pos(g_alarm_empty, ui_theme::kPagePadX, 136);
     lv_obj_t* empty_lbl = MakeText(g_alarm_empty, "还没有闹钟，点击下方按钮添加",
                                    ui_theme::TextSecondary(), TextSize::kSmall, true);
     lv_obj_center(empty_lbl);
@@ -2076,66 +2170,95 @@ void CreateAlarmPage(lv_obj_t* parent) {
     /* 底部主按钮：左右内缩 36px 避开底部物理圆角 */
     lv_obj_t* add = MakePrimaryButton(parent, 408, 44, "+ 添加闹钟", OnAlarmAdd, nullptr,
                                       ui_theme::kRadiusInset);
-    lv_obj_set_pos(add, 36, 406);
+    lv_obj_set_pos(add, 36, 408);
 
-    /* 复用编辑弹层（预建隐藏，支持小时 +/-、分钟 +/-1 & +/-5 与重复周期） */
-    g_alarm_editor = MakeRect(parent, 480, 480, ui_theme::TextPrimary(), 0, 110);
+    /* 严格对齐原型 HTML 的添加/编辑闹钟弹层 */
+    g_alarm_editor = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 115);
     lv_obj_set_pos(g_alarm_editor, 0, 0);
     EnableClick(g_alarm_editor, OnAlarmEditorCancel, nullptr);
 
-    lv_obj_t* card = MakeCard(g_alarm_editor, 420, 326, ui_theme::kRadiusHero);
+    lv_obj_t* card = MakeCard(g_alarm_editor, 404, 282, ui_theme::kRadiusHero);
     lv_obj_center(card);
     EnableClick(card, nullptr);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     g_alarm_edit_title =
-        MakeText(card, "添加闹钟", ui_theme::TextPrimary(), TextSize::kBody, false);
-    lv_obj_align(g_alarm_edit_title, LV_ALIGN_TOP_LEFT, 20, 14);
-    g_alarm_edit_time = MakeDigits(card, "07:00", ui_theme::TextPrimary(), 48);
-    lv_obj_align(g_alarm_edit_time, LV_ALIGN_TOP_MID, 0, 40);
+        MakeText(card, "添加闹钟", ui_theme::TextPrimary(), TextSize::kTitle, false);
+    lv_obj_set_pos(g_alarm_edit_title, 20, 16);
 
-    /* 小时 +/- 与 分钟 -5 / -1 / +1 / +5 */
-    lv_obj_t* h_lbl = MakeText(card, "时", ui_theme::TextSecondary(), TextSize::kSmall, true);
-    lv_obj_set_pos(h_lbl, 22, 116);
-    lv_obj_t* h_dn = MakeStepButton(card, "-1", OnAlarmHourStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(-1)), 54, 42);
-    lv_obj_set_pos(h_dn, 52, 106);
-    lv_obj_t* h_up = MakeStepButton(card, "+1", OnAlarmHourStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(1)), 54, 42);
-    lv_obj_set_pos(h_up, 112, 106);
+    /* 行 1：时间  [ - ] 07 [ + ] : [ - ] 00 [ + ] */
+    lv_obj_t* time_lbl = MakeText(card, "时间", ui_theme::TextSecondary(), TextSize::kSmall, false);
+    lv_obj_set_pos(time_lbl, 20, 72);
 
-    lv_obj_t* m_lbl = MakeText(card, "分", ui_theme::TextSecondary(), TextSize::kSmall, true);
-    lv_obj_set_pos(m_lbl, 182, 116);
-    lv_obj_t* m_m5 = MakeStepButton(card, "-5", OnAlarmMinuteStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(-5)), 48, 42);
-    lv_obj_set_pos(m_m5, 206, 106);
-    lv_obj_t* m_m1 = MakeStepButton(card, "-1", OnAlarmMinuteStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(-1)), 46, 42);
-    lv_obj_set_pos(m_m1, 258, 106);
-    lv_obj_t* m_p1 = MakeStepButton(card, "+1", OnAlarmMinuteStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(1)), 46, 42);
-    lv_obj_set_pos(m_p1, 308, 106);
-    lv_obj_t* m_p5 = MakeStepButton(card, "+5", OnAlarmMinuteStep,
-                                    reinterpret_cast<void*>(static_cast<intptr_t>(5)), 48, 42);
-    lv_obj_set_pos(m_p5, 358, 106);
+    auto make_small_step = [card](const char* text, lv_event_cb_t cb, int delta) {
+        lv_obj_t* b = MakeRect(card, 38, 36, ui_theme::BgBottom(), 10);
+        lv_obj_set_style_border_width(b, ui_theme::kBorderW, 0);
+        lv_obj_set_style_border_color(b, ui_theme::BorderCard(), 0);
+        lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
+        EnableClick(b, cb, reinterpret_cast<void*>(static_cast<intptr_t>(delta)));
+        lv_obj_t* l = MakeText(b, text, ui_theme::TextPrimary(), TextSize::kBody, true);
+        lv_obj_center(l);
+        return b;
+    };
+    lv_obj_t* h_dn = make_small_step("-", OnAlarmHourStep, -1);
+    lv_obj_set_pos(h_dn, 94, 62);
+    g_alarm_edit_hour_lbl = MakeText(card, "07", ui_theme::TextPrimary(), TextSize::kBody, true);
+    lv_obj_set_width(g_alarm_edit_hour_lbl, 56);
+    lv_obj_set_style_text_align(g_alarm_edit_hour_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(g_alarm_edit_hour_lbl, 134, 70);
+    lv_obj_t* h_up = make_small_step("+", OnAlarmHourStep, 1);
+    lv_obj_set_pos(h_up, 192, 62);
 
-    /* 重复周期选择：每天 / 工作日 / 周末 */
+    lv_obj_t* colon = MakeText(card, ":", ui_theme::TextSecondary(), TextSize::kBody, true);
+    lv_obj_set_width(colon, 16);
+    lv_obj_set_style_text_align(colon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(colon, 232, 70);
+
+    lv_obj_t* m_dn = make_small_step("-", OnAlarmMinuteStep, -1);
+    lv_obj_set_pos(m_dn, 250, 62);
+    g_alarm_edit_min_lbl = MakeText(card, "00", ui_theme::TextPrimary(), TextSize::kBody, true);
+    lv_obj_set_width(g_alarm_edit_min_lbl, 56);
+    lv_obj_set_style_text_align(g_alarm_edit_min_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(g_alarm_edit_min_lbl, 290, 70);
+    lv_obj_t* m_up = make_small_step("+", OnAlarmMinuteStep, 1);
+    lv_obj_set_pos(m_up, 348, 62);
+
+    /* 行 2：标签（点击循环切换常用闹钟标签） */
+    lv_obj_t* tag_lbl = MakeText(card, "标签", ui_theme::TextSecondary(), TextSize::kSmall, false);
+    lv_obj_set_pos(tag_lbl, 20, 122);
+    lv_obj_t* tag_box = MakeRect(card, 292, 38, ui_theme::BgBottom(), 10);
+    lv_obj_set_style_border_width(tag_box, ui_theme::kBorderW, 0);
+    lv_obj_set_style_border_color(tag_box, ui_theme::BorderCard(), 0);
+    lv_obj_set_style_border_opa(tag_box, LV_OPA_COVER, 0);
+    lv_obj_set_pos(tag_box, 94, 112);
+    EnableClick(tag_box, OnAlarmLabelCycle, nullptr);
+    g_alarm_edit_label_lbl =
+        MakeText(tag_box, "新闹钟", ui_theme::TextPrimary(), TextSize::kSmall, false);
+    lv_obj_align(g_alarm_edit_label_lbl, LV_ALIGN_LEFT_MID, 12, 0);
+    lv_obj_t* tag_hint =
+        MakeText(tag_box, "点击切换", ui_theme::TextMuted(), TextSize::kSmall, false);
+    lv_obj_align(tag_hint, LV_ALIGN_RIGHT_MID, -10, 0);
+
+    /* 行 3：重复（每天 / 工作日 / 单次） */
+    lv_obj_t* rep_lbl = MakeText(card, "重复", ui_theme::TextSecondary(), TextSize::kSmall, false);
+    lv_obj_set_pos(rep_lbl, 20, 174);
     for (int i = 0; i < 3; ++i) {
-        lv_obj_t* rb = MakeCard(card, 120, 42, ui_theme::kRadiusControl);
-        lv_obj_set_pos(rb, 20 + i * 130, 170);
+        lv_obj_t* rb = MakeCard(card, 92, 36, 10);
+        lv_obj_set_pos(rb, 94 + i * 100, 164);
         EnableClick(rb, OnAlarmRepeatSelect, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
         g_alarm_repeat_btns[i] = rb;
         g_alarm_repeat_labels[i] =
-            MakeText(rb, kRepeatNames[i], ui_theme::TextSecondary(), TextSize::kBody, true);
+            MakeText(rb, kRepeatNames[i], ui_theme::TextSecondary(), TextSize::kSmall, true);
         lv_obj_center(g_alarm_repeat_labels[i]);
     }
 
-    lv_obj_t* cancel = MakeGhostButton(card, 184, 44, "取消", OnAlarmEditorCancel, nullptr,
-                                       ui_theme::kRadiusInset);
-    lv_obj_set_pos(cancel, 20, 260);
-    lv_obj_t* save = MakePrimaryButton(card, 184, 44, "保存", OnAlarmEditorSave, nullptr,
-                                       ui_theme::kRadiusInset);
-    lv_obj_set_pos(save, 216, 260);
+    /* 右下角：取消 + 保存 */
+    lv_obj_t* cancel = MakeGhostButton(card, 78, 40, "取消", OnAlarmEditorCancel, nullptr,
+                                       ui_theme::kRadiusControl);
+    lv_obj_set_pos(cancel, 222, 222);
+    lv_obj_t* save = MakePrimaryButton(card, 78, 40, "保存", OnAlarmEditorSave, nullptr,
+                                       ui_theme::kRadiusControl);
+    lv_obj_set_pos(save, 308, 222);
 
     lv_obj_add_flag(g_alarm_editor, LV_OBJ_FLAG_HIDDEN);
     AlarmRender();
@@ -2165,16 +2288,6 @@ lv_obj_t* g_weather_sheet = nullptr;
 unsigned g_weather_revision = 0xFFFFFFFFu;
 int g_weather_return_seconds = -1;
 
-const char* WeatherSymbol(int code) {
-    if (code == 0)
-        return MATERIAL_SYMBOLS_BRIGHTNESS_6;
-    if (code >= 95)
-        return MATERIAL_SYMBOLS_WARNING;
-    if (code >= 51)
-        return MATERIAL_SYMBOLS_CLOUD_DOWNLOAD;
-    return MATERIAL_SYMBOLS_CLOUD_OFF;
-}
-
 void WeatherRender() {
     WeatherApp& weather = WeatherApp::GetInstance();
     g_weather_revision = weather.Revision();
@@ -2187,7 +2300,7 @@ void WeatherRender() {
     std::string place_text = weather.City();
     std::string metrics_text;
     std::string updated_text;
-    const char* symbol = MATERIAL_SYMBOLS_BRIGHTNESS_6;
+    int icon_code = 1;
     bool has_error = false;
 
     if (status == WeatherApp::Status::kError) {
@@ -2199,6 +2312,7 @@ void WeatherRender() {
         if (data.valid) {
             std::snprintf(temp_text, sizeof(temp_text), "%.0f°", data.temp_c);
             desc_text = data.desc;
+            icon_code = data.code;
         } else {
             desc_text = "加载中…";
         }
@@ -2225,7 +2339,7 @@ void WeatherRender() {
         if (!data.fetched.empty()) {
             updated_text = data.fetched.substr(0, 5) + " 更新";
         }
-        symbol = WeatherSymbol(data.code);
+        icon_code = data.code;
     } else {
         place_text = "点右上角刷新获取实时天气";
     }
@@ -2237,7 +2351,7 @@ void WeatherRender() {
         lv_obj_set_style_text_color(g_weather_place,
                                     has_error ? ui_theme::Danger() : ui_theme::TextSecondary(), 0);
     }
-    SetLabelIfChanged(g_weather_icon, symbol);
+    SetWeatherGlyph(g_weather_icon, icon_code, 36);
     SetLabelIfChanged(g_weather_metrics,
                       metrics_text.empty() ? "实时天气数据" : metrics_text.c_str());
     SetLabelIfChanged(g_weather_updated, updated_text.empty() ? "待更新" : updated_text.c_str());
@@ -2275,11 +2389,11 @@ void WeatherRender() {
             char t[16];
             std::snprintf(t, sizeof(t), "%.0f°", h.temp_c);
             SetLabelIfChanged(g_weather_hour_label[i], h.label.c_str());
-            SetLabelIfChanged(g_weather_hour_icon[i], WeatherSymbol(h.code));
+            SetWeatherGlyph(g_weather_hour_icon[i], h.code, 22);
             SetLabelIfChanged(g_weather_hour_temp[i], t);
         } else {
             SetLabelIfChanged(g_weather_hour_label[i], "--");
-            SetLabelIfChanged(g_weather_hour_icon[i], "");
+            SetWeatherGlyph(g_weather_hour_icon[i], -1, 22);
             SetLabelIfChanged(g_weather_hour_temp[i], "--");
         }
     }
@@ -2309,7 +2423,7 @@ void WeatherRender() {
             char range[32];
             std::snprintf(range, sizeof(range), "%.0f° / %.0f°", day.min_c, day.max_c);
             SetLabelIfChanged(g_weather_day_label[i], day.label.c_str());
-            SetLabelIfChanged(g_weather_day_icon[i], WeatherSymbol(day.code));
+            SetWeatherGlyph(g_weather_day_icon[i], day.code, 20);
             SetLabelIfChanged(g_weather_day_range[i], range);
             int x = static_cast<int>((day.min_c - lo) / span * kWeatherBarW);
             int w = static_cast<int>((day.max_c - day.min_c) / span * kWeatherBarW);
@@ -2320,7 +2434,7 @@ void WeatherRender() {
             lv_obj_clear_flag(g_weather_day_bar[i], LV_OBJ_FLAG_HIDDEN);
         } else {
             SetLabelIfChanged(g_weather_day_label[i], "--");
-            SetLabelIfChanged(g_weather_day_icon[i], "");
+            SetWeatherGlyph(g_weather_day_icon[i], -1, 20);
             SetLabelIfChanged(g_weather_day_range[i], "--");
             lv_obj_add_flag(g_weather_day_bar[i], LV_OBJ_FLAG_HIDDEN);
         }
@@ -2330,7 +2444,7 @@ void WeatherRender() {
     SetLabelIfChanged(g_home_weather_city, data.valid ? data.city.c_str() : weather.City().c_str());
     SetLabelIfChanged(g_home_weather_temp, temp_text);
     SetLabelIfChanged(g_home_weather_desc, desc_text.c_str());
-    SetLabelIfChanged(g_home_weather_icon, symbol);
+    SetWeatherGlyph(g_home_weather_icon, icon_code, 24);
 }
 
 void WeatherSheetHide() {
@@ -2409,11 +2523,12 @@ void CreateWeatherPage(lv_obj_t* parent) {
     lv_obj_set_style_border_color(icon_bg, ui_theme::BorderCard(), 0);
     lv_obj_set_style_border_opa(icon_bg, LV_OPA_COVER, 0);
     lv_obj_align(icon_bg, LV_ALIGN_TOP_RIGHT, -16, 11);
-    g_weather_icon = MakeIcon(icon_bg, MATERIAL_SYMBOLS_BRIGHTNESS_6, ui_theme::TileMistFg());
+    g_weather_icon = CreateWeatherGlyphSlot(icon_bg, 36);
     lv_obj_center(g_weather_icon);
+    SetWeatherGlyph(g_weather_icon, 1, 36);
 
     static const lv_point_precise_t kWeatherDivPts[2] = {{14, 0}, {kCardW - 14, 0}};
-    AddTicketDivider(now, parent, kCardX, kCardY, kCardW, kDivY, ui_theme::NotchWeather(),
+    AddTicketDivider(now, parent, kCardX, kCardY, kCardW, kDivY, ui_theme::NotchAtY(kCardY + kDivY),
                      kWeatherDivPts);
 
     /* 下半部票据存根：左侧天气指标胶囊 + 右侧可点击切换城市印章 */
@@ -2458,7 +2573,7 @@ void CreateWeatherPage(lv_obj_t* parent) {
         g_weather_hour_label[i] =
             MakeText(hc, "--", ui_theme::TextSecondary(), TextSize::kSmall, true);
         lv_obj_align(g_weather_hour_label[i], LV_ALIGN_TOP_MID, 0, 5);
-        g_weather_hour_icon[i] = MakeIcon20(hc, "", ui_theme::TileMistFg());
+        g_weather_hour_icon[i] = CreateWeatherGlyphSlot(hc, 22);
         lv_obj_align(g_weather_hour_icon[i], LV_ALIGN_CENTER, 0, 1);
         g_weather_hour_temp[i] =
             MakeText(hc, "--", ui_theme::TextPrimary(), TextSize::kSmall, true);
@@ -2479,9 +2594,8 @@ void CreateWeatherPage(lv_obj_t* parent) {
         g_weather_day_label[i] =
             MakeText(dcard, "--", ui_theme::TextPrimary(), TextSize::kSmall, false);
         lv_obj_set_pos(g_weather_day_label[i], 14, y);
-        g_weather_day_icon[i] =
-            MakeIcon20(dcard, MATERIAL_SYMBOLS_CLOUD_OFF, ui_theme::TileMistFg());
-        lv_obj_set_pos(g_weather_day_icon[i], 64, y - 2);
+        g_weather_day_icon[i] = CreateWeatherGlyphSlot(dcard, 20);
+        lv_obj_set_pos(g_weather_day_icon[i], 64, y - 1);
 
         lv_obj_t* track =
             MakeRect(dcard, kWeatherBarW, 7, ui_theme::BgCardInset(), ui_theme::kRadiusPill);
@@ -2509,7 +2623,7 @@ void CreateWeatherPage(lv_obj_t* parent) {
     }
 
     /* 城市快速选择弹层（内置 8 个常用城市 + 返回本地 + 设为常驻） */
-    g_weather_sheet = MakeRect(parent, 480, 480, ui_theme::TextPrimary(), 0, 110);
+    g_weather_sheet = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 110);
     lv_obj_set_pos(g_weather_sheet, 0, 0);
     EnableClick(g_weather_sheet, OnWeatherSheetClose, nullptr);
 
@@ -2606,7 +2720,7 @@ void EnsureVolumeModal() {
     if (host == nullptr) {
         host = lv_screen_active();
     }
-    g_vol_modal = MakeRect(host, 480, 480, ui_theme::TextPrimary(), 0, 110);
+    g_vol_modal = MakeRect(host, 480, 480, ui_theme::ModalScrim(), 0, 110);
     lv_obj_set_pos(g_vol_modal, 0, 0);
     EnableClick(g_vol_modal, OnVolumeClose, nullptr);
 
@@ -2654,6 +2768,9 @@ void OpenVolumeModal() {
 void OnOpenVolume(lv_event_t*) { OpenVolumeModal(); }
 
 /* ================= 在线音乐 ================= */
+constexpr int kMusicWaveBars = 9;
+constexpr int kMusicWaveBaseY = 78;
+
 lv_obj_t* g_music_title = nullptr;
 lv_obj_t* g_music_artist = nullptr;
 lv_obj_t* g_music_duration = nullptr;
@@ -2662,86 +2779,56 @@ lv_obj_t* g_music_fill = nullptr;
 lv_obj_t* g_music_knob = nullptr;
 lv_obj_t* g_music_play_icon = nullptr;
 lv_obj_t* g_music_list = nullptr;
-lv_obj_t* g_music_search_modal = nullptr;
-lv_obj_t* g_music_ta = nullptr;
+lv_obj_t* g_music_waves[kMusicWaveBars] = {};
+lv_timer_t* g_music_wave_timer = nullptr;
+uint8_t g_music_wave_phase = 0;
 std::string g_music_rows_key;
 int g_music_seen_revision = -1;
 
-void CloseMusicSearch() {
-    if (g_music_search_modal != nullptr && lv_obj_is_valid(g_music_search_modal)) {
-        lv_obj_add_flag(g_music_search_modal, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-void SubmitMusicQuery(const std::string& query) {
-    CloseMusicSearch();
-    if (query.empty()) {
-        return;
-    }
-    auto& app = Music();
-    if (!app.ApiBase().empty()) {
-        app.SearchAndPlayAsync(query);
-        MusicRender();
-        return;
-    }
-#ifdef ESP_PLATFORM
-    /* 纯云端 MCP 直链模式：触摸搜索/快捷点播直接触发小智云端去调群晖音乐 MCP 再下发直链。 */
-    Application::GetInstance().AskText("播放" + query);
-    if (g_music_artist != nullptr && lv_obj_is_valid(g_music_artist)) {
-        SetLabelIfChanged(g_music_artist, ("正在请小智点播「" + query + "」…").c_str());
-        lv_obj_set_style_text_color(g_music_artist, C_MUTED, 0);
-    }
-#else
-    app.SearchAndPlayAsync(query);
-    MusicRender();
-#endif
-}
-
-void OnMusicSearchSubmit(lv_event_t*) {
-    std::string q;
-    if (g_music_ta != nullptr && lv_obj_is_valid(g_music_ta)) {
-        q = lv_textarea_get_text(g_music_ta);
-    }
-    SubmitMusicQuery(q);
-}
-
-void OnMusicSearchHot(lv_event_t* e) {
-    const char* q = static_cast<const char*>(lv_event_get_user_data(e));
-    if (q != nullptr) {
-        SubmitMusicQuery(q);
-    }
-}
-
-void OnMusicSearchCancel(lv_event_t*) { CloseMusicSearch(); }
-
-void OnMusicSearchOpen(lv_event_t*) {
-    if (g_music_search_modal != nullptr && lv_obj_is_valid(g_music_search_modal)) {
-        if (g_music_ta != nullptr && lv_obj_is_valid(g_music_ta)) {
-            lv_textarea_set_text(g_music_ta, "");
+void UpdateMusicWaves(bool playing) {
+    static constexpr uint8_t kWavePattern[8][kMusicWaveBars] = {
+        {5, 9, 13, 8, 6, 12, 7, 11, 9},  {8, 13, 7, 11, 10, 6, 12, 8, 5},
+        {11, 6, 10, 14, 7, 9, 13, 6, 8}, {6, 11, 14, 7, 12, 8, 5, 13, 10},
+        {9, 7, 11, 6, 14, 10, 8, 12, 6}, {13, 9, 6, 12, 8, 14, 10, 7, 11},
+        {7, 12, 9, 13, 6, 11, 14, 9, 7}, {10, 8, 12, 9, 13, 7, 9, 11, 13},
+    };
+    const uint8_t* heights = kWavePattern[g_music_wave_phase & 7u];
+    for (int i = 0; i < kMusicWaveBars; ++i) {
+        lv_obj_t* bar = g_music_waves[i];
+        if (bar == nullptr || !lv_obj_is_valid(bar)) {
+            continue;
         }
-        lv_obj_remove_flag(g_music_search_modal, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(g_music_search_modal);
+        const int h = playing ? static_cast<int>(heights[i]) : 4;
+        lv_obj_set_height(bar, h);
+        lv_obj_set_y(bar, kMusicWaveBaseY - h);
+        lv_obj_set_style_bg_opa(bar, playing ? LV_OPA_COVER : 88, 0);
     }
 }
 
-/* 自研轻量触摸软键盘按键回调（不依赖 LV_USE_KEYBOARD，真机/模拟器 100% 稳定可用） */
-void OnSoftKeyChar(lv_event_t* e) {
-    const char* ch = static_cast<const char*>(lv_event_get_user_data(e));
-    if (g_music_ta != nullptr && lv_obj_is_valid(g_music_ta) && ch != nullptr) {
-        lv_textarea_add_text(g_music_ta, ch);
+void UpdateMusicWaveTimerState() {
+    if (g_music_wave_timer == nullptr) {
+        return;
+    }
+    const UiManager& ui = UiManager::GetInstance();
+    const bool active = ui.IsPageVisible() && ui.CurrentPageId() == "music" &&
+                        Music().status() == music::Status::kPlaying;
+    if (active) {
+        lv_timer_resume(g_music_wave_timer);
+    } else {
+        lv_timer_pause(g_music_wave_timer);
+        UpdateMusicWaves(false);
     }
 }
 
-void OnSoftKeyBackspace(lv_event_t*) {
-    if (g_music_ta != nullptr && lv_obj_is_valid(g_music_ta)) {
-        lv_textarea_delete_char(g_music_ta);
+void MusicWaveTimerCb(lv_timer_t*) {
+    const UiManager& ui = UiManager::GetInstance();
+    if (!ui.IsPageVisible() || ui.CurrentPageId() != "music" ||
+        Music().status() != music::Status::kPlaying) {
+        UpdateMusicWaveTimerState();
+        return;
     }
-}
-
-void OnSoftKeyClear(lv_event_t*) {
-    if (g_music_ta != nullptr && lv_obj_is_valid(g_music_ta)) {
-        lv_textarea_set_text(g_music_ta, "");
-    }
+    ++g_music_wave_phase;
+    UpdateMusicWaves(true);
 }
 
 void OnMusicTrack(lv_event_t* e) {
@@ -2779,6 +2866,8 @@ void BuildMusicRows() {
     std::string key = std::to_string(current) + '#';
     for (const auto& track : tracks) {
         key += track.id;
+        key += ':';
+        key += std::to_string(track.duration_s);
         key += '|';
     }
     if (key == g_music_rows_key && lv_obj_get_child_count(g_music_list) > 0) {
@@ -2789,53 +2878,55 @@ void BuildMusicRows() {
     lv_obj_clean(g_music_list);
     constexpr int kRowW = ui_theme::kScreenW - ui_theme::kPagePadX * 2;
     if (tracks.empty()) {
-        lv_obj_t* empty_card = MakeCard(g_music_list, kRowW, 74, ui_theme::kRadiusCard);
+        lv_obj_t* empty_card = MakeCard(g_music_list, kRowW, 82, ui_theme::kRadiusCard);
         lv_obj_set_pos(empty_card, 0, 8);
-        lv_obj_t* hint = MakeText(empty_card, "点上方搜索，或说「播放 青花瓷」",
+        lv_obj_t* hint = MakeText(empty_card, "对小智说「播放 青花瓷」开始听歌",
                                   ui_theme::TextSecondary(), TextSize::kSmall, true);
         lv_obj_center(hint);
         return;
     }
 
+    constexpr int kRowH = 62;
+    constexpr int kRowGap = 8;
     for (size_t i = 0; i < tracks.size(); ++i) {
         const music::Track& track = tracks[i];
         const bool active = static_cast<int>(i) == current;
-        lv_obj_t* row = MakeCard(g_music_list, kRowW, 48, ui_theme::kRadiusInset);
-        lv_obj_set_pos(row, 0, static_cast<int>(i) * 54);
+        lv_obj_t* row = MakeCard(g_music_list, kRowW, kRowH, ui_theme::kRadiusInset);
+        lv_obj_set_pos(row, 0, static_cast<int>(i) * (kRowH + kRowGap));
         if (active) {
-            lv_obj_set_style_bg_color(row, ui_theme::AccentForestSoft(), 0);
-            lv_obj_set_style_border_color(row, ui_theme::AccentForestBorder(), 0);
+            lv_obj_set_style_bg_color(row, ui_theme::AccentSoft(), 0);
+            lv_obj_set_style_border_color(row, ui_theme::AccentBorder(), 0);
         }
         EnableClick(row, OnMusicTrack, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
 
-        const lv_color_t dot_colors[4] = {ui_theme::AccentForest(), ui_theme::TileMintFg(),
+        const lv_color_t dot_colors[4] = {ui_theme::Accent(), ui_theme::TileMintFg(),
                                           ui_theme::TileMistFg(), ui_theme::AccentApricot()};
-        lv_obj_t* cover = MakeRect(row, 32, 32, dot_colors[i % 4], 10);
-        lv_obj_align(cover, LV_ALIGN_LEFT_MID, 10, 0);
+        lv_obj_t* cover = MakeRect(row, 36, 36, dot_colors[i % 4], 10);
+        lv_obj_align(cover, LV_ALIGN_LEFT_MID, 12, 0);
         lv_obj_t* ci =
             MakeIcon20(cover, active ? MATERIAL_SYMBOLS_PLAY_ARROW : MATERIAL_SYMBOLS_MUSIC_NOTE,
                        ui_theme::TextInverse());
         lv_obj_center(ci);
 
-        lv_obj_t* title = MakeText(row, track.title.c_str(),
-                                   active ? ui_theme::AccentForest() : ui_theme::TextPrimary(),
-                                   TextSize::kSmall, false);
-        lv_obj_set_width(title, 314);
+        lv_obj_t* title =
+            MakeText(row, track.title.c_str(),
+                     active ? ui_theme::Accent() : ui_theme::TextPrimary(), TextSize::kBody, false);
+        lv_obj_set_width(title, 304);
         lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-        lv_obj_align(title, LV_ALIGN_TOP_LEFT, 52, 4);
+        lv_obj_align(title, LV_ALIGN_TOP_LEFT, 58, 8);
 
         lv_obj_t* artist = MakeText(row, track.artist.empty() ? "未知歌手" : track.artist.c_str(),
                                     ui_theme::TextSecondary(), TextSize::kSmall, false);
-        lv_obj_set_width(artist, 314);
+        lv_obj_set_width(artist, 304);
         lv_label_set_long_mode(artist, LV_LABEL_LONG_DOT);
-        lv_obj_align(artist, LV_ALIGN_BOTTOM_LEFT, 52, -4);
+        lv_obj_align(artist, LV_ALIGN_BOTTOM_LEFT, 58, -8);
 
         const std::string len = track.duration_s > 0
                                     ? music::MusicApp::FormatTime(track.duration_s * 1000)
                                     : std::string("--:--");
         lv_obj_t* dur =
             MakeText(row, len.c_str(), ui_theme::TextSecondary(), TextSize::kSmall, false);
-        lv_obj_align(dur, LV_ALIGN_RIGHT_MID, -12, 0);
+        lv_obj_align(dur, LV_ALIGN_RIGHT_MID, -14, 0);
     }
 }
 
@@ -2855,7 +2946,7 @@ void MusicRender() {
     } else if (app.status() == music::Status::kError) {
         line = app.error().empty() ? "播放出错，请重试" : app.error();
     } else if (!has_track) {
-        line = "点上方搜索，或说「播放 青花瓷」";
+        line = "对小智说「播放 青花瓷」开始听歌";
     } else {
         line = track.artist.empty() ? "未知歌手" : track.artist;
         if (app.status() == music::Status::kPaused) {
@@ -2895,97 +2986,9 @@ void MusicRender() {
     SetLabelIfChanged(g_music_play_icon,
                       playing ? MATERIAL_SYMBOLS_PAUSE : MATERIAL_SYMBOLS_PLAY_ARROW);
 
+    UpdateMusicWaveTimerState();
     SyncVolumeLabels();
     BuildMusicRows();
-}
-
-void CreateMusicSearchModal(lv_obj_t* parent) {
-    g_music_search_modal = MakeRect(parent, 480, 480, ui_theme::TextPrimary(), 0, 120);
-    lv_obj_set_pos(g_music_search_modal, 0, 0);
-    EnableClick(g_music_search_modal, OnMusicSearchCancel, nullptr);
-
-    lv_obj_t* box = MakeCard(g_music_search_modal, 448, 412, ui_theme::kRadiusHero);
-    lv_obj_align(box, LV_ALIGN_CENTER, 0, 6);
-    EnableClick(box, nullptr);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-    /* 输入框 + 搜索 + 取消（顶部区域永不被软键盘遮挡） */
-    g_music_ta = lv_textarea_create(box);
-    lv_obj_set_size(g_music_ta, 260, 42);
-    lv_obj_set_pos(g_music_ta, 14, 14);
-    lv_textarea_set_one_line(g_music_ta, true);
-    lv_textarea_set_max_length(g_music_ta, 32);
-    lv_textarea_set_placeholder_text(g_music_ta, "输入歌名 / 拼音");
-    lv_obj_set_style_text_font(g_music_ta, TextFont(TextSize::kBody), 0);
-    lv_obj_set_style_text_color(g_music_ta, ui_theme::TextPrimary(), 0);
-    lv_obj_set_style_bg_color(g_music_ta, ui_theme::BgBottom(), 0);
-    lv_obj_set_style_radius(g_music_ta, ui_theme::kRadiusControl, 0);
-    lv_obj_set_style_border_width(g_music_ta, ui_theme::kBorderW, 0);
-    lv_obj_set_style_border_color(g_music_ta, ui_theme::BorderCard(), 0);
-
-    lv_obj_t* go = MakePrimaryButton(box, 80, 42, "搜索", OnMusicSearchSubmit, nullptr,
-                                     ui_theme::kRadiusControl);
-    lv_obj_set_pos(go, 282, 14);
-    lv_obj_t* cancel = MakeGhostButton(box, 68, 42, "取消", OnMusicSearchCancel, nullptr,
-                                       ui_theme::kRadiusControl);
-    lv_obj_set_pos(cancel, 368, 14);
-
-    /* 热门快捷搜索标签（一键点播，减少小屏打字） */
-    lv_obj_t* hot_lbl =
-        MakeText(box, "快捷点播", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_set_pos(hot_lbl, 16, 64);
-
-    static const char* kHotSongs[6] = {"周杰伦", "晴天", "青花瓷", "稻香", "轻音乐", "儿歌"};
-    for (int i = 0; i < 6; ++i) {
-        const int col = i % 3;
-        const int row = i / 3;
-        lv_obj_t* chip =
-            MakeRect(box, 134, 34, ui_theme::AccentForestSoft(), ui_theme::kRadiusControl);
-        lv_obj_set_style_border_width(chip, ui_theme::kBorderW, 0);
-        lv_obj_set_style_border_color(chip, ui_theme::AccentForestBorder(), 0);
-        lv_obj_set_style_border_opa(chip, LV_OPA_COVER, 0);
-        lv_obj_set_pos(chip, 14 + col * 142, 86 + row * 40);
-        EnableClick(chip, OnMusicSearchHot, const_cast<char*>(kHotSongs[i]));
-        lv_obj_t* cl =
-            MakeText(chip, kHotSongs[i], ui_theme::AccentForest(), TextSize::kSmall, true);
-        lv_obj_center(cl);
-    }
-
-    /* 自研轻量 QWERTY 触摸软键盘（零依赖 LV_USE_KEYBOARD，绝不崩溃） */
-    static const char* kRow1[10] = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
-    static const char* kRow2[9] = {"a", "s", "d", "f", "g", "h", "j", "k", "l"};
-    static const char* kRow3[7] = {"z", "x", "c", "v", "b", "n", "m"};
-
-    auto add_key = [box](int x, int y, int w, int h, const char* label, lv_event_cb_t cb,
-                         const char* data, bool accent = false) {
-        lv_obj_t* k = MakeCard(box, w, h, 10);
-        lv_obj_set_pos(k, x, y);
-        if (accent) {
-            lv_obj_set_style_bg_color(k, ui_theme::BgCardInset(), 0);
-        }
-        EnableClick(k, cb, const_cast<char*>(data));
-        lv_obj_t* l = MakeText(k, label, ui_theme::TextPrimary(), TextSize::kSmall, true);
-        lv_obj_center(l);
-    };
-
-    for (int i = 0; i < 10; ++i) {
-        add_key(10 + i * 43, 178, 39, 46, kRow1[i], OnSoftKeyChar, kRow1[i]);
-    }
-    for (int i = 0; i < 9; ++i) {
-        add_key(30 + i * 43, 232, 39, 46, kRow2[i], OnSoftKeyChar, kRow2[i]);
-    }
-    for (int i = 0; i < 7; ++i) {
-        add_key(10 + i * 43, 286, 39, 46, kRow3[i], OnSoftKeyChar, kRow3[i]);
-    }
-    add_key(314, 286, 122, 46, "退格", OnSoftKeyBackspace, nullptr, true);
-
-    add_key(10, 342, 92, 46, "清空", OnSoftKeyClear, nullptr, true);
-    add_key(110, 342, 206, 46, "空格", OnSoftKeyChar, " ", true);
-    lv_obj_t* enter = MakePrimaryButton(box, 114, 46, "搜索", OnMusicSearchSubmit, nullptr,
-                                        ui_theme::kRadiusControl);
-    lv_obj_set_pos(enter, 324, 342);
-
-    lv_obj_add_flag(g_music_search_modal, LV_OBJ_FLAG_HIDDEN);
 }
 
 void CreateMusicPage(lv_obj_t* parent) {
@@ -2996,103 +2999,93 @@ void CreateMusicPage(lv_obj_t* parent) {
     constexpr int kCardX = ui_theme::kPagePadX;
     constexpr int kCardW = ui_theme::kScreenW - ui_theme::kPagePadX * 2;
 
-    /* 1. 搜索栏（胶囊输入卡 + 圆形搜索按钮，y=90..126） */
-    lv_obj_t* search = MakeCard(parent, 398, 36, ui_theme::kRadiusPill);
-    lv_obj_set_pos(search, kCardX, 90);
-    EnableClick(search, OnMusicSearchOpen, nullptr);
-    lv_obj_t* sh = MakeText(search, "点此搜索歌曲 / 热门点播", ui_theme::TextSecondary(),
-                            TextSize::kSmall, false);
-    lv_obj_align(sh, LV_ALIGN_LEFT_MID, 14, 0);
-
-    lv_obj_t* go = MakeIconButton(parent, MATERIAL_SYMBOLS_SEARCH, ui_theme::TextPrimary(),
-                                  OnMusicSearchOpen, nullptr, 36);
-    lv_obj_set_pos(go, kCardX + 408, 90);
-
-    /* 2. 正在播放纯白票据主卡（y=134..254，虚线分隔 + 半圆缺口 + 存根进度条） */
-    constexpr int kTicketY = 134;
-    constexpr int kTicketH = 120;
-    constexpr int kDivY = 76;
+    /* 1. 正在播放纯白票据主卡（y=92..228，含 9 条动态音符波纹 + 虚线缺口 + 进度条） */
+    constexpr int kTicketY = 92;
+    constexpr int kTicketH = 136;
+    constexpr int kDivY = 88;
 
     lv_obj_t* ticket = MakeCard(parent, kCardW, kTicketH, ui_theme::kRadiusHero);
     lv_obj_set_pos(ticket, kCardX, kTicketY);
 
-    lv_obj_t* cover = MakeRect(ticket, 52, 52, ui_theme::AccentForest(), ui_theme::kRadiusInset);
-    lv_obj_set_pos(cover, 14, 12);
+    lv_obj_t* cover = MakeRect(ticket, 58, 58, ui_theme::Accent(), ui_theme::kRadiusInset);
+    lv_obj_set_pos(cover, 14, 15);
     lv_obj_t* ci = MakeIcon(cover, MATERIAL_SYMBOLS_MUSIC_NOTE, ui_theme::TextInverse());
     lv_obj_center(ci);
 
     g_music_title =
         MakeText(ticket, "还没有在播放", ui_theme::TextPrimary(), TextSize::kBody, false);
-    lv_obj_set_width(g_music_title, 352);
+    lv_obj_set_width(g_music_title, 344);
     lv_label_set_long_mode(g_music_title, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(g_music_title, 78, 12);
+    lv_obj_set_pos(g_music_title, 84, 12);
 
-    g_music_artist = MakeText(ticket, "点上方搜索，或说「播放 青花瓷」", ui_theme::TextSecondary(),
+    g_music_artist = MakeText(ticket, "对小智说「播放 青花瓷」开始听歌", ui_theme::TextSecondary(),
                               TextSize::kSmall, false);
-    lv_obj_set_width(g_music_artist, 352);
+    lv_obj_set_width(g_music_artist, 344);
     lv_label_set_long_mode(g_music_artist, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(g_music_artist, 78, 42);
+    lv_obj_set_pos(g_music_artist, 84, 38);
+
+    /* 播放态动态 9 根音符波纹条（位于歌手名正下方，暂停/空闲时静止低矮半透明） */
+    for (int i = 0; i < kMusicWaveBars; ++i) {
+        lv_obj_t* bar = MakeRect(ticket, 4, 4, ui_theme::Accent(), 2, 88);
+        lv_obj_set_pos(bar, 84 + i * 7, kMusicWaveBaseY - 4);
+        g_music_waves[i] = bar;
+    }
 
     static const lv_point_precise_t kMusicDivPts[2] = {{14, 0}, {kCardW - 14, 0}};
-    AddTicketDivider(ticket, parent, kCardX, kTicketY, kCardW, kDivY, ui_theme::NotchMusic(),
-                     kMusicDivPts);
+    AddTicketDivider(ticket, parent, kCardX, kTicketY, kCardW, kDivY,
+                     ui_theme::NotchAtY(kTicketY + kDivY), kMusicDivPts);
 
-    /* 票据存根内嵌进度条 + 时间刻度 */
+    /* 票据存根内嵌进度条 + 当前/总时长 */
     lv_obj_t* track = MakeRect(ticket, 412, 7, ui_theme::BgCardInset(), ui_theme::kRadiusPill);
-    lv_obj_set_pos(track, 16, 86);
-    g_music_fill = MakeRect(track, 0, 7, ui_theme::AccentForest(), ui_theme::kRadiusPill);
+    lv_obj_set_pos(track, 16, 100);
+    g_music_fill = MakeRect(track, 0, 7, ui_theme::Accent(), ui_theme::kRadiusPill);
     lv_obj_align(g_music_fill, LV_ALIGN_LEFT_MID, 0, 0);
 
     g_music_knob = MakeRect(ticket, 13, 13, ui_theme::BgCard(), LV_RADIUS_CIRCLE);
     lv_obj_set_style_border_width(g_music_knob, 2, 0);
-    lv_obj_set_style_border_color(g_music_knob, ui_theme::AccentForest(), 0);
+    lv_obj_set_style_border_color(g_music_knob, ui_theme::Accent(), 0);
     lv_obj_set_style_border_opa(g_music_knob, LV_OPA_COVER, 0);
-    lv_obj_set_pos(g_music_knob, 16 - 6, 83);
+    lv_obj_set_pos(g_music_knob, 16 - 6, 97);
 
     g_music_position =
         MakeText(ticket, "00:00", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_set_pos(g_music_position, 16, 98);
+    lv_obj_set_pos(g_music_position, 16, 112);
     g_music_duration =
         MakeText(ticket, "--:--", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_align(g_music_duration, LV_ALIGN_TOP_RIGHT, -16, 98);
+    lv_obj_align(g_music_duration, LV_ALIGN_TOP_RIGHT, -16, 112);
 
-    /* 3. 播放控制按钮 + 音量入口（y=262..310） */
-    lv_obj_t* prev = MakeCard(parent, 42, 42, LV_RADIUS_CIRCLE);
-    lv_obj_set_pos(prev, 114, 265);
+    /* 2. 居中三键播放控制（上一首 / 播放暂停 / 下一首，已去掉音量按钮） */
+    lv_obj_t* prev = MakeCard(parent, 44, 44, LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(prev, 152, 240);
     EnableClick(prev, OnMusicPrev, nullptr);
     lv_obj_t* pi = MakeIcon20(prev, MATERIAL_SYMBOLS_SKIP_PREVIOUS, ui_theme::TextPrimary());
     lv_obj_center(pi);
 
-    lv_obj_t* play = MakeRect(parent, 48, 48, ui_theme::AccentForest(), LV_RADIUS_CIRCLE);
-    lv_obj_set_pos(play, 180, 262);
+    lv_obj_t* play = MakeRect(parent, 50, 50, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(play, 215, 237);
     EnableClick(play, OnMusicToggle, nullptr);
     g_music_play_icon = MakeIcon(play, MATERIAL_SYMBOLS_PLAY_ARROW, ui_theme::TextInverse());
     lv_obj_center(g_music_play_icon);
 
-    lv_obj_t* next = MakeCard(parent, 42, 42, LV_RADIUS_CIRCLE);
-    lv_obj_set_pos(next, 252, 265);
+    lv_obj_t* next = MakeCard(parent, 44, 44, LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(next, 284, 240);
     EnableClick(next, OnMusicNext, nullptr);
     lv_obj_t* ni = MakeIcon20(next, MATERIAL_SYMBOLS_SKIP_NEXT, ui_theme::TextPrimary());
     lv_obj_center(ni);
 
-    lv_obj_t* vol = MakeCard(parent, 88, 40, ui_theme::kRadiusPill);
-    lv_obj_set_pos(vol, 374, 266);
-    EnableClick(vol, OnOpenVolume, nullptr);
-    lv_obj_t* vi = MakeIcon20(vol, MATERIAL_SYMBOLS_VOLUME_UP, ui_theme::AccentForest());
-    lv_obj_align(vi, LV_ALIGN_LEFT_MID, 10, 0);
-    g_music_vol_btn_label = MakeText(vol, "60%", ui_theme::TextPrimary(), TextSize::kSmall, false);
-    lv_obj_align(g_music_vol_btn_label, LV_ALIGN_RIGHT_MID, -10, 0);
-
-    /* 4. 曲目列表（底部安全区内缩） */
+    /* 3. 曲目列表（每行 62px，歌名与歌手留白充裕不重叠） */
     g_music_list = lv_obj_create(parent);
     Reset(g_music_list);
-    lv_obj_set_pos(g_music_list, kCardX, 318);
-    lv_obj_set_size(g_music_list, kCardW, 138);
+    lv_obj_set_pos(g_music_list, kCardX, 298);
+    lv_obj_set_size(g_music_list, kCardW, 164);
     lv_obj_add_flag(g_music_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(g_music_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(g_music_list, LV_SCROLLBAR_MODE_OFF);
 
-    CreateMusicSearchModal(parent);
+    if (g_music_wave_timer == nullptr) {
+        g_music_wave_timer = lv_timer_create(MusicWaveTimerCb, 140, nullptr);
+        lv_timer_pause(g_music_wave_timer);
+    }
 
     g_music_rows_key.clear();
     MusicRender();
@@ -3416,7 +3409,9 @@ void OnHanziSpeed(lv_event_t*) {
 
 void OnHanziPrevStroke(lv_event_t*) {
     auto& lesson = hanzi::Lesson::Get();
-    lesson.SetMode(hanzi::Mode::kOrder);
+    if (lesson.mode() == hanzi::Mode::kDict) {
+        lesson.SetMode(hanzi::Mode::kOrder);
+    }
     lesson.PrevStroke();
     HanziSync();
 }
@@ -3708,8 +3703,34 @@ lv_obj_t* g_bright_value = nullptr;
 lv_obj_t* g_settings_wifi_sub = nullptr;
 lv_obj_t* g_settings_about_sub = nullptr;
 lv_obj_t* g_wifi_confirm_modal = nullptr;
+lv_obj_t* g_theme_modal = nullptr;
 int g_bright_level_index = 2;
 AppUi::ReconfigureWifiCallback g_reconfigure_wifi_cb;
+
+void TriggerThemeRebuild();
+
+void CloseThemeModal() {
+    if (g_theme_modal != nullptr && lv_obj_is_valid(g_theme_modal)) {
+        lv_obj_add_flag(g_theme_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void OnThemeModalOpen(lv_event_t*) {
+    if (g_theme_modal != nullptr && lv_obj_is_valid(g_theme_modal)) {
+        lv_obj_remove_flag(g_theme_modal, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_theme_modal);
+    }
+}
+
+void OnThemeModalClose(lv_event_t*) { CloseThemeModal(); }
+
+void OnThemeSelect(lv_event_t* e) {
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    CloseThemeModal();
+    if (ui_theme::SetTheme(idx, true)) {
+        TriggerThemeRebuild();
+    }
+}
 
 int BrightnessLevelIndex(int brightness) {
     int idx = 0;
@@ -3848,6 +3869,30 @@ void CreateSettingsPage(lv_obj_t* parent) {
         lv_obj_center(ic);
     };
 
+    /* 0. 界面主题（支持 6 套主题，NVS 持久化） */
+    lv_obj_t* theme_row = MakeCard(list, kCardW, row_h, ui_theme::kRadiusCard);
+    lv_obj_set_pos(theme_row, 0, y);
+    y += row_h + gap;
+    EnableClick(theme_row, OnThemeModalOpen, nullptr);
+    lv_obj_t* theme_box =
+        MakeRect(theme_row, 38, 38, ui_theme::AccentSoft(), ui_theme::kRadiusControl);
+    lv_obj_align(theme_box, LV_ALIGN_LEFT_MID, 12, 0);
+    lv_obj_t* theme_dot = MakeRect(theme_box, 18, 18, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(theme_dot, 2, 0);
+    lv_obj_set_style_border_color(theme_dot, ui_theme::TextInverse(), 0);
+    lv_obj_set_style_border_opa(theme_dot, LV_OPA_COVER, 0);
+    lv_obj_center(theme_dot);
+
+    lv_obj_t* th_t =
+        MakeText(theme_row, "界面主题", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_align(th_t, LV_ALIGN_LEFT_MID, 60, 0);
+    lv_obj_t* th_val =
+        MakeText(theme_row, ui_theme::CurrentName(), ui_theme::Accent(), TextSize::kBody, false);
+    lv_obj_align(th_val, LV_ALIGN_RIGHT_MID, -40, 0);
+    lv_obj_t* th_a =
+        MakeIcon20(theme_row, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, ui_theme::TextSecondary());
+    lv_obj_align(th_a, LV_ALIGN_RIGHT_MID, -12, 0);
+
     /* 1. Wi-Fi */
     lv_obj_t* wifi_row = MakeCard(list, kCardW, row_h, ui_theme::kRadiusCard);
     lv_obj_set_pos(wifi_row, 0, y);
@@ -3943,7 +3988,7 @@ void CreateSettingsPage(lv_obj_t* parent) {
     lv_obj_align(g_settings_about_sub, LV_ALIGN_BOTTOM_LEFT, 60, -10);
 
     /* 重新配网二次确认弹层 */
-    g_wifi_confirm_modal = MakeRect(parent, 480, 480, ui_theme::TextPrimary(), 0, 110);
+    g_wifi_confirm_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 110);
     lv_obj_set_pos(g_wifi_confirm_modal, 0, 0);
     EnableClick(g_wifi_confirm_modal, OnWifiReconfigCancel, nullptr);
 
@@ -3969,6 +4014,74 @@ void CreateSettingsPage(lv_obj_t* parent) {
     lv_obj_set_pos(ok, 196, 136);
 
     lv_obj_add_flag(g_wifi_confirm_modal, LV_OBJ_FLAG_HIDDEN);
+
+    /* 6 套主题选择弹层（2×3 网格，每张卡自带主题真实底色预览） */
+    g_theme_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 130);
+    lv_obj_set_pos(g_theme_modal, 0, 0);
+    EnableClick(g_theme_modal, OnThemeModalClose, nullptr);
+
+    lv_obj_t* tcard = MakeCard(g_theme_modal, 420, 396, ui_theme::kRadiusHero);
+    lv_obj_center(tcard);
+    EnableClick(tcard, nullptr);
+    lv_obj_clear_flag(tcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    lv_obj_t* th_title =
+        MakeText(tcard, "选择界面主题", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_pos(th_title, 20, 16);
+
+    const int cur_theme = ui_theme::CurrentIndex();
+    for (int i = 0; i < ui_theme::kThemeCount; ++i) {
+        const ui_theme::Palette& pal = ui_theme::PaletteAt(i);
+        const bool selected = (i == cur_theme);
+        const int col = i % 2;
+        const int row = i / 2;
+        constexpr int opt_w = 186;
+        constexpr int opt_h = 84;
+        lv_obj_t* opt = MakeRect(tcard, opt_w, opt_h,
+                                 lv_color_hex(selected ? pal.accent_soft : pal.bg_card), 14);
+        lv_obj_set_style_border_width(opt, selected ? 2 : 1, 0);
+        lv_obj_set_style_border_color(opt, lv_color_hex(selected ? pal.accent : pal.border_card),
+                                      0);
+        lv_obj_set_style_border_opa(opt, LV_OPA_COVER, 0);
+        ui_theme::ApplyNoShadow(opt);
+        lv_obj_set_pos(opt, 18 + col * (opt_w + 12), 52 + row * (opt_h + 10));
+        EnableClick(opt, OnThemeSelect, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+
+        /* 双色预览圆点（顶色渐变底 + 内圈强调色） */
+        lv_obj_t* outer = MakeRect(opt, 30, 30, lv_color_hex(pal.bg_top), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(outer, 1, 0);
+        lv_obj_set_style_border_color(outer, lv_color_hex(pal.border_card), 0);
+        lv_obj_set_style_border_opa(outer, LV_OPA_COVER, 0);
+        lv_obj_align(outer, LV_ALIGN_TOP_LEFT, 10, 12);
+        lv_obj_t* inner = MakeRect(outer, 14, 14, lv_color_hex(pal.accent), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(inner, 2, 0);
+        lv_obj_set_style_border_color(inner, ui_theme::TextInverse(), 0);
+        lv_obj_set_style_border_opa(inner, LV_OPA_COVER, 0);
+        lv_obj_center(inner);
+
+        lv_obj_t* name =
+            MakeText(opt, pal.name, lv_color_hex(pal.text_primary), TextSize::kSmall, false);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 48, 16);
+
+        lv_obj_t* desc = MakeText(opt, pal.short_desc, lv_color_hex(pal.text_secondary),
+                                  TextSize::kSmall, false);
+        lv_obj_set_width(desc, opt_w - 20);
+        lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
+        lv_obj_align(desc, LV_ALIGN_BOTTOM_LEFT, 10, -10);
+
+        if (selected) {
+            lv_obj_t* tag = MakeRect(opt, 38, 18, lv_color_hex(pal.accent), ui_theme::kRadiusPill);
+            lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -8, 8);
+            lv_obj_t* tl = MakeText(tag, "当前", ui_theme::TextInverse(), TextSize::kSmall, true);
+            lv_obj_center(tl);
+        }
+    }
+
+    lv_obj_t* th_close =
+        MakeGhostButton(tcard, 384, 40, "关闭", OnThemeModalClose, nullptr, ui_theme::kRadiusInset);
+    lv_obj_set_pos(th_close, 18, 340);
+
+    lv_obj_add_flag(g_theme_modal, LV_OBJ_FLAG_HIDDEN);
     RefreshSettingsLive();
 }
 
@@ -4012,7 +4125,7 @@ void EnsureRingModal() {
     if (host == nullptr) {
         return;
     }
-    g_ring_modal = MakeRect(host, 480, 480, ui_theme::TextPrimary(), 0, 130);
+    g_ring_modal = MakeRect(host, 480, 480, ui_theme::ModalScrim(), 0, 130);
     lv_obj_set_pos(g_ring_modal, 0, 0);
     EnableClick(g_ring_modal, nullptr);
 
@@ -4212,6 +4325,175 @@ void InstallTimerHandler() {
 #endif
 }
 
+/* ================= 实时主题切换与安全重建 ================= */
+bool g_theme_rebuild_pending = false;
+
+void ResetAllWidgetPointersForTheme() {
+    StopHomeOrbAnim();
+    if (g_hanzi_timer != nullptr) {
+        lv_timer_pause(g_hanzi_timer);
+    }
+    delete g_hanzi_canvas;
+    g_hanzi_canvas = nullptr;
+    g_hanzi_touch_active = false;
+
+    if (g_vol_modal != nullptr && lv_obj_is_valid(g_vol_modal)) {
+        lv_obj_delete(g_vol_modal);
+    }
+    g_vol_modal = nullptr;
+    g_vol_digits = nullptr;
+    g_vol_bar = nullptr;
+
+    if (g_ring_modal != nullptr && lv_obj_is_valid(g_ring_modal)) {
+        lv_obj_delete(g_ring_modal);
+    }
+    g_ring_modal = nullptr;
+    g_ring_title = nullptr;
+    g_ring_detail = nullptr;
+    g_ring_primary_label = nullptr;
+    g_ring_secondary_label = nullptr;
+
+    g_status_bar_count = 0;
+    for (auto& s : g_status_bars) {
+        s = StatusBarSlot{};
+    }
+    g_clock_count = 0;
+    for (auto& c : g_clocks) {
+        c = ClockEntry{};
+    }
+
+    g_home_orb = nullptr;
+    g_home_ring = nullptr;
+    g_home_online_stamp = nullptr;
+    g_home_online_label = nullptr;
+    g_home_ai_title = nullptr;
+    g_home_ai_stamp = nullptr;
+    g_home_ai_stamp_label = nullptr;
+    g_home_weather_city = nullptr;
+    g_home_weather_temp = nullptr;
+    g_home_weather_desc = nullptr;
+    g_home_weather_icon = nullptr;
+    g_home_badge_timer = nullptr;
+    g_home_badge_alarm = nullptr;
+    g_home_badge_music = nullptr;
+
+    g_ai_log = nullptr;
+    g_ai_pill = nullptr;
+    g_ai_pill_label = nullptr;
+    g_ai_mic_btn = nullptr;
+    g_ai_mic_icon = nullptr;
+
+    g_timer_arc = nullptr;
+    g_timer_digits = nullptr;
+    g_timer_state_pill = nullptr;
+    g_timer_state = nullptr;
+    g_timer_task = nullptr;
+    g_timer_duration = nullptr;
+    g_timer_toggle = nullptr;
+    g_timer_reset_label = nullptr;
+    for (int i = 0; i < kPresetCount; ++i) {
+        g_preset_cards[i] = nullptr;
+        g_preset_labels[i] = nullptr;
+    }
+    g_timer_seen_rev = 0xFFFFFFFFu;
+
+    g_alarm_list = nullptr;
+    g_alarm_empty = nullptr;
+    g_alarm_editor = nullptr;
+    g_alarm_edit_hour_lbl = nullptr;
+    g_alarm_edit_min_lbl = nullptr;
+    g_alarm_edit_label_lbl = nullptr;
+    g_alarm_edit_title = nullptr;
+    for (int i = 0; i < 3; ++i) {
+        g_alarm_repeat_btns[i] = nullptr;
+        g_alarm_repeat_labels[i] = nullptr;
+    }
+    g_alarm_revision = 0xFFFFFFFFu;
+
+    g_weather_temp = nullptr;
+    g_weather_desc = nullptr;
+    g_weather_place = nullptr;
+    g_weather_icon = nullptr;
+    g_weather_metrics = nullptr;
+    g_weather_updated = nullptr;
+    g_weather_mode_pill = nullptr;
+    g_weather_mode = nullptr;
+    for (int i = 0; i < kWeatherHours; ++i) {
+        g_weather_hour_label[i] = nullptr;
+        g_weather_hour_icon[i] = nullptr;
+        g_weather_hour_temp[i] = nullptr;
+    }
+    for (int i = 0; i < kWeatherDays; ++i) {
+        g_weather_day_label[i] = nullptr;
+        g_weather_day_icon[i] = nullptr;
+        g_weather_day_bar[i] = nullptr;
+        g_weather_day_range[i] = nullptr;
+    }
+    g_weather_sheet = nullptr;
+    g_weather_revision = 0xFFFFFFFFu;
+
+    if (g_music_wave_timer != nullptr) {
+        lv_timer_pause(g_music_wave_timer);
+    }
+    g_music_title = nullptr;
+    g_music_artist = nullptr;
+    g_music_duration = nullptr;
+    g_music_position = nullptr;
+    g_music_fill = nullptr;
+    g_music_knob = nullptr;
+    g_music_play_icon = nullptr;
+    g_music_list = nullptr;
+    for (int i = 0; i < kMusicWaveBars; ++i) {
+        g_music_waves[i] = nullptr;
+    }
+    g_music_vol_btn_label = nullptr;
+    g_music_rows_key.clear();
+    g_music_seen_revision = -1;
+
+    g_hanzi_current = nullptr;
+    g_hanzi_pinyin = nullptr;
+    g_hanzi_meta = nullptr;
+    g_hanzi_hint = nullptr;
+    g_hanzi_board = nullptr;
+    g_hanzi_side_panel = nullptr;
+    g_hanzi_dict_card = nullptr;
+    g_hanzi_dict_label = nullptr;
+    g_hanzi_speed_label = nullptr;
+    for (int i = 0; i < 4; ++i) {
+        g_hanzi_mode_btns[i] = nullptr;
+        g_hanzi_mode_labels[i] = nullptr;
+    }
+    g_hanzi_btn1_label = nullptr;
+    g_hanzi_btn2_label = nullptr;
+    g_hanzi_seen_revision = -1;
+
+    g_bright_value = nullptr;
+    g_settings_wifi_sub = nullptr;
+    g_settings_about_sub = nullptr;
+    g_settings_vol_val = nullptr;
+    g_wifi_confirm_modal = nullptr;
+    g_theme_modal = nullptr;
+}
+
+void AsyncRebuildForTheme(void*) {
+    g_theme_rebuild_pending = false;
+    UiManager::GetInstance().RebuildAllPages(ResetAllWidgetPointersForTheme, ui_theme::BgBottom());
+    RefreshStatusBars(QueryDeviceInfo());
+}
+
+void TriggerThemeRebuild() {
+    if (g_theme_rebuild_pending) {
+        return;
+    }
+    g_theme_rebuild_pending = true;
+    lv_async_call(AsyncRebuildForTheme, nullptr);
+}
+
+void OnCycleTheme(lv_event_t*) {
+    ui_theme::CycleTheme();
+    TriggerThemeRebuild();
+}
+
 }  // namespace
 
 namespace AppUi {
@@ -4235,6 +4517,8 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
     }
     s_initialized = true;
 
+    ui_theme::Initialize();
+
     g_font = font;
     if (g_font_lg == nullptr) {
         g_font_lg = font != nullptr ? font : &lv_font_montserrat_14;
@@ -4249,13 +4533,16 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
 
     UiManager& ui = UiManager::GetInstance();
     ui.Initialize(root);
+    if (lv_obj_t* layer = ui.OverlayLayer(); layer != nullptr && lv_obj_is_valid(layer)) {
+        lv_obj_set_style_bg_color(layer, ui_theme::BgBottom(), 0);
+    }
 
     ui.SetGlobalHideCallback([]() {
         AlarmEditorHide();
         WeatherSheetHide();
         CloseVolumeModal();
-        CloseMusicSearch();
         CloseWifiConfirmModal();
+        CloseThemeModal();
     });
 
     ui.RegisterPage(std::make_unique<LifecyclePage>(
@@ -4296,7 +4583,16 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
         },
         []() {}));
     ui.RegisterPage(std::make_unique<LifecyclePage>(
-        "music", "在线音乐", CreateMusicPage, []() { MusicRender(); }, []() {}));
+        "music", "在线音乐", CreateMusicPage,
+        []() {
+            MusicRender();
+            UpdateMusicWaveTimerState();
+        },
+        []() {
+            if (g_music_wave_timer != nullptr) {
+                lv_timer_pause(g_music_wave_timer);
+            }
+        }));
     ui.RegisterPage(std::make_unique<LifecyclePage>(
         "hanzi", "学写字", CreateHanziPage,
         []() {

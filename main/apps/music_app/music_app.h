@@ -84,6 +84,7 @@ public:
     virtual ~StreamReader() = default;
     virtual int Read(uint8_t* buffer, int size) = 0;
     virtual void Close() = 0;
+    virtual size_t ContentLength() const { return 0; }
 };
 
 struct Backend {

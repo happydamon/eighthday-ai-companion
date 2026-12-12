@@ -69,7 +69,7 @@ int AlarmApp::Add(int hour, int minute, const std::string& label, std::uint8_t w
     if (alarm.label.empty()) {
         alarm.label = "闹钟";
     }
-    alarm.weekday_mask = weekday_mask & 0x7F;
+    alarm.weekday_mask = (weekday_mask == 0x80) ? 0x80 : (weekday_mask & 0x7F);
     alarm.id = next_id_++;
     const std::uint64_t new_id = alarm.id;
     alarms_.push_back(alarm);
@@ -128,7 +128,7 @@ bool AlarmApp::Update(int index, int hour, int minute, const std::string& label,
     if (!trimmed.empty()) {
         alarm.label = trimmed;
     }
-    alarm.weekday_mask = weekday_mask & 0x7F;
+    alarm.weekday_mask = (weekday_mask == 0x80) ? 0x80 : (weekday_mask & 0x7F);
     alarm.fired_key = -1;
     std::sort(alarms_.begin(), alarms_.end(), [](const Alarm& a, const Alarm& b) {
         return a.hour * 60 + a.minute < b.hour * 60 + b.minute;
@@ -195,7 +195,7 @@ bool AlarmApp::UpdateById(std::uint64_t id, int hour, int minute, const std::str
         if (!trimmed.empty()) {
             alarm.label = trimmed;
         }
-        alarm.weekday_mask = weekday_mask & 0x7F;
+        alarm.weekday_mask = (weekday_mask == 0x80) ? 0x80 : (weekday_mask & 0x7F);
         alarm.fired_key = -1;
         std::sort(alarms_.begin(), alarms_.end(), [](const Alarm& a, const Alarm& b) {
             return a.hour * 60 + a.minute < b.hour * 60 + b.minute;
@@ -239,7 +239,8 @@ void AlarmApp::Tick() {
             if (alarm.hour * 60 + alarm.minute != minute_of_day) {
                 continue;
             }
-            if (alarm.weekday_mask != 0) {
+            const bool is_once = (alarm.weekday_mask == 0x80);
+            if (alarm.weekday_mask != 0 && !is_once) {
                 const std::uint8_t bit = static_cast<std::uint8_t>(1u << (tmv.tm_wday % 7));
                 if ((alarm.weekday_mask & bit) == 0) {
                     continue;
@@ -250,6 +251,10 @@ void AlarmApp::Tick() {
             }
             alarm.fired_key = key;
             due.push_back(alarm);
+            if (is_once) {
+                alarm.enabled = false;
+                SaveLocked();
+            }
         }
         if (snooze_fire_epoch_ > 0 && static_cast<long long>(now) >= snooze_fire_epoch_) {
             snooze_fire_epoch_ = 0;
@@ -313,6 +318,9 @@ void AlarmApp::SetFireHandler(FireHandler handler) {
 }
 
 std::string AlarmApp::RepeatText(std::uint8_t weekday_mask) {
+    if (weekday_mask == 0x80) {
+        return "单次";
+    }
     if (weekday_mask == 0) {
         return "每天";
     }
@@ -383,7 +391,7 @@ int AlarmApp::MinutesToNext() const {
         const int target_min = alarm.hour * 60 + alarm.minute;
         for (int day_offset = 0; day_offset <= 7; ++day_offset) {
             const int wday = (today_wday + day_offset) % 7;
-            if (alarm.weekday_mask != 0 &&
+            if (alarm.weekday_mask != 0 && alarm.weekday_mask != 0x80 &&
                 (alarm.weekday_mask & static_cast<std::uint8_t>(1u << wday)) == 0) {
                 continue;
             }
@@ -412,7 +420,7 @@ void AlarmApp::LoadLocked() {
         alarm.enabled = settings.GetBool("en" + std::to_string(i), true);
         alarm.label = settings.GetString("lb" + std::to_string(i), "闹钟");
         alarm.weekday_mask = static_cast<std::uint8_t>(
-            std::clamp<int>(settings.GetInt("rp" + std::to_string(i), 0), 0, 0x7F));
+            std::clamp<int>(settings.GetInt("rp" + std::to_string(i), 0), 0, 0xFF));
         alarm.id = next_id_++;
         alarms_.push_back(alarm);
     }

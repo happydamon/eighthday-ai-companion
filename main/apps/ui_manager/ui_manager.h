@@ -79,6 +79,10 @@ public:
     using GlobalHideCallback = std::function<void()>;
     void SetGlobalHideCallback(GlobalHideCallback callback);
 
+    // 实时换肤重建：销毁所有已缓存页面容器，调用 before_rebuild 清理旧指针，
+    // 更新底层背景色，并立即重建当前可见页面（须通过 lv_async_call 异步触发）。
+    void RebuildAllPages(std::function<void()> before_rebuild, lv_color_t layer_bg);
+
     // 全局交互活跃钩子（如供真机板级代码唤醒 PowerSaveTimer）。
     using ActivityCallback = std::function<void()>;
     void SetActivityCallback(ActivityCallback callback);

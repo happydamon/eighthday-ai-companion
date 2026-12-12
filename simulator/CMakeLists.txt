@@ -32,6 +32,7 @@ target_link_libraries(lvgl PUBLIC SDL2::SDL2)
 # ---- 直接引用二开项目的 LVGL 页面源码（不复制） ----
 add_executable(xiaozhi_sim
   main.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ui_theme.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/app_ui.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ui_manager/ui_manager.cc
   # 计时器业务核心（与 ESP 共用同一份源码，PC 端由 compat/esp_timer 提供时钟）

@@ -59,6 +59,7 @@ set(SOURCES "audio/audio_codec.cc"
             "apps/music_app/music_mcp.cc"
             "apps/mcp/mcp_tools.cc"
             "apps/mcp/mcp_server_adapter.cc"
+            "apps/ui_theme.cc"
             "apps/app_ui.cc"
             )
 

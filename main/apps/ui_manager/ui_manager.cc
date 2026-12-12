@@ -347,6 +347,62 @@ void UiManager::SetGlobalHideCallback(GlobalHideCallback callback) {
     global_hide_callback_ = std::move(callback);
 }
 
+void UiManager::RebuildAllPages(std::function<void()> before_rebuild, lv_color_t layer_bg) {
+    if (!initialized_.load()) {
+        return;
+    }
+    LvglLockGuard lock;
+    if (!lock) {
+        return;
+    }
+    const std::string cur = CurrentPageId();
+    const bool visible = IsPageVisible();
+
+    if (visible && !cur.empty()) {
+        PageEntry* current = Find(cur);
+        if (current != nullptr && current->page) {
+            current->page->OnHide();
+        }
+    }
+    if (global_hide_callback_) {
+        global_hide_callback_();
+    }
+    if (before_rebuild) {
+        before_rebuild();
+    }
+
+    for (auto& entry : pages_) {
+        if (entry.container != nullptr && lv_obj_is_valid(entry.container)) {
+            lv_anim_delete(entry.container, nullptr);
+            lv_obj_delete(entry.container);
+        }
+        entry.container = nullptr;
+        entry.created = false;
+    }
+
+    if (pages_layer_ != nullptr && lv_obj_is_valid(pages_layer_)) {
+        lv_obj_set_style_bg_color(pages_layer_, layer_bg, 0);
+    }
+
+    if (visible && !cur.empty()) {
+        PageEntry* entry = Find(cur);
+        if (entry != nullptr) {
+            CreateContainer(*entry);
+            lv_obj_clear_flag(entry->container, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_x(entry->container, 0);
+            lv_obj_move_foreground(entry->container);
+            SetState(cur, true);
+            if (entry->page) {
+                entry->page->OnShow();
+            }
+            if (pages_layer_ != nullptr && lv_obj_is_valid(pages_layer_)) {
+                lv_obj_clear_flag(pages_layer_, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(pages_layer_);
+            }
+        }
+    }
+}
+
 void UiManager::HandleGesture() {
     if (!initialized_.load() || !IsPageVisible()) {
         return;
