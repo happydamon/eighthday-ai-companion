@@ -1,175 +1,172 @@
-# An MCP-based Chatbot
+# 星期八 EighthDay
 
-(English | [中文](README_zh.md) | [日本語](README_ja.md))
+> **让每一天，都多一点星期八。**
 
-## Introduction
+**星期八 EighthDay**，一个基于 [小智（XiaoZhi）ESP32](https://github.com/78/xiaozhi-esp32) 开源项目二次开发的桌面 AI 伙伴，集 **AI 语音对话、学写字、灵感盲盒、计时器、日常提醒、闹钟、天气和在线音乐** 于一体。
 
-👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
+> 星期八 EighthDay 基于小智（XiaoZhi）ESP32 开源项目进行二次开发，在保留原有 AI 语音交互能力的基础上，针对桌面使用和儿童学习场景，增加了学写字、灵感盲盒、计时器、日常提醒等功能。
 
-👉 [Handcraft your AI girlfriend, beginner's guide【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
+<p align="center">
+  <img src="docs/images/home.png" width="210" alt="星期八首页" />
+  <img src="docs/images/inspiration.png" width="210" alt="灵感盲盒" />
+  <img src="docs/images/handwriting.png" width="210" alt="学写字" />
+  <img src="docs/images/reminders-school.png" width="210" alt="日常提醒与上学准备" />
+</p>
 
-As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabilities of large models like Qwen / DeepSeek, and achieves multi-terminal control via the MCP protocol.
+### 一眼看懂星期八
 
-<img src="docs/mcp-based-graph.jpg" alt="Control everything via MCP" width="320">
+- **四大核心场景**：`学写字`（汉字笔顺与字典）· `灵感盲盒`（绘本卡片与 AI 陪玩）· `计时器`（语音提醒倒计时）· `日常提醒`（习惯养成与上学准备）
+- **支持开发板**：微雪 **Waveshare ESP32-S3-Touch-AMOLED-2.16**（480×480 圆形/圆角高刷触摸 AMOLED 屏）
+- **开源基础**：基于 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 二次开发，遵守 MIT 开源协议
+- **快速直达**：👉 [**查看完整功能介绍**](docs/功能介绍.md) ｜ 👉 [**零基础首次使用与烧录教程**](docs/首次使用教程.md) ｜ 👉 [**在线音乐 MCP 配置说明**](#在线音乐-mcp-说明)
 
-## Recent Updates
+---
 
-- The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is the recommended SDK branch. ESP-IDF 5.x is no longer supported. The current matrix contains 171 variants; ESP32-S31 builds require IDF 6.1 or later.
-- MQTT and BluFi cryptographic code has migrated to PSA Crypto. IDF 6 component splits and third-party dependency compatibility have also been addressed.
-- Audio pipeline concurrency, MQTT/UDP packet validation, and release-matrix selection have been hardened.
-- ESP32-P4 Rev1 and Rev3 are both supported on IDF 6 with ESP-SR 2.4.7.
+## 核心功能
 
-### Features Implemented
+### 1. 学写字
 
-- Wi-Fi, wired Ethernet, USB RNDIS, and ML307/EC801E or NT26 Cat.1 4G networking; supported boards can switch between Wi-Fi and 4G
-- Offline voice wake-up with [ESP-SR](https://github.com/espressif/esp-sr), including customizable wake words
-- Two communication transports: [WebSocket](docs/websocket.md) and [MQTT + UDP](docs/mqtt-udp.md)
-- Opus audio streaming with conventional streaming ASR + LLM + TTS pipelines and Realtime end-to-end voice models; AEC-capable hardware supports realtime full-duplex interaction
-- Speaker recognition, identifies the current speaker [3D Speaker](https://github.com/modelscope/3D-Speaker)
-- OLED / LCD displays with emoji and rich expression support, plus camera vision input on supported boards
-- Battery display and power management
-- 39 interface languages, with localized voice prompts where available and English fallback
-- ESP32, ESP32-C3, ESP32-C5, ESP32-C6, ESP32-S3, and ESP32-P4 chip platforms
-- Wi-Fi provisioning through hotspot or BluFi
-- Device-side MCP for device control (Speaker, LED, Servo, GPIO, etc.)
-- Cloud-side MCP to extend large model capabilities (smart home control, PC desktop operation, knowledge search, email, etc.)
-- Customizable wake words, fonts, emojis, and chat backgrounds with online web-based editing ([Custom Assets Generator](https://github.com/78/xiaozhi-assets-generator))
+把书桌变成随叫随到的汉字小老师。直接对设备说「教我写某个字」，即可实时获取规范笔顺和现代汉语释义，一边看演示一边动手描红。
 
-## Hardware
+<p align="center">
+  <img src="docs/images/handwriting.png" width="260" alt="学写字界面" />
+</p>
 
-### Breadboard DIY Practice
+- **实时笔顺演示**：支持 `0.5x / 1x / 2x` 播放速度，以及「上一笔 / 下一笔」逐笔回看。
+- **互动描红与自由写字**：田字格内带红色起点提示，按正确笔顺一笔一笔写，支持随时清空重写与自由练字。
+- **实时汉字字典**：可上下滑动查看拼音、释义、常用组词与例句，不依赖内置小字库，生僻字也能查询。
+- **语音 + 触摸联动**：语音说「教我写春字」「换成描红模式」「看字典」即可自动切页与加载（查询新字需要连接 Wi-Fi）。
 
-See the Feishu document tutorial:
+---
 
-👉 ["XiaoZhi AI Chatbot Encyclopedia"](https://ccnphfhqs21z.feishu.cn/wiki/F5krwD16viZoF0kKkvDcrZNYnhb?from=from_copylink)
+### 2. 灵感盲盒
 
-Breadboard demo:
+当孩子不知道玩什么时，打开盲盒，立刻翻出一张色彩丰富的绘本卡片，不再面对大段枯燥文字，还可以让小智语音陪着一起玩。
 
-![Breadboard Demo](docs/v1/wiring2.jpg)
+<p align="center">
+  <img src="docs/images/inspiration.png" width="210" alt="灵感盲盒推荐首页" />
+  <img src="docs/images/inspiration-challenge.png" width="210" alt="灵感盲盒分步挑战" />
+  <img src="docs/images/inspiration-play.png" width="210" alt="小智陪我玩" />
+  <img src="docs/images/inspiration-celebrate.png" width="210" alt="挑战完成鼓励" />
+</p>
 
-### Supports 138 Board Directories and 171 Release Variants (Partial List)
+- **图片优先、文字极简**：内置 28 个儿童友好活动与 13 张本地 3D 绘本风插图，涵盖画画、手工、积木、猜谜、记忆观察、室内运动与亲子互动。
+- **灵活筛选，开盒即玩**：打开默认直接推荐，也可按时长（5/10/15/30 分钟）、场景（室内/户外）、人数（独自/亲子）与类型筛选；明确标注材料与安全提示。
+- **完整游玩流程**：「开始挑战」逐屏展示单步指引、「换一个」防短时重复、「陪我玩」进入连续互动游戏、「我完成了」收获轻松鼓励与今日记录（无排名、无惩罚）。
+- **离线与联网说明**：**离线状态下**可完整使用本地活动推荐、条件筛选、分步挑战与完成记录；**联网后**可开启小智自动语音介绍、逐步骤语音讲解和连续 AI 陪玩互动，退出页面自动结束语音交互。
 
-- <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="LiChuang ESP32-S3 Development Board">LiChuang ESP32-S3 Development Board</a>
-- <a href="https://github.com/espressif/esp-box" target="_blank" title="Espressif ESP32-S3-BOX-3">Espressif ESP32-S3-BOX-3</a>
-- <a href="https://docs.m5stack.com/zh_CN/core/CoreS3" target="_blank" title="M5Stack CoreS3">M5Stack CoreS3</a>
-- <a href="https://docs.m5stack.com/en/atom/Atomic%20Echo%20Base" target="_blank" title="AtomS3R + Echo Base">M5Stack AtomS3R + Echo Base</a>
-- <a href="https://gf.bilibili.com/item/detail/1108782064" target="_blank" title="Magic Button 2.4">Magic Button 2.4</a>
-- <a href="https://www.waveshare.net/shop/ESP32-S3-Touch-AMOLED-1.8.htm" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">Waveshare ESP32-S3-Touch-AMOLED-1.8</a>
-- <a href="https://github.com/Xinyuan-LilyGO/T-Circle-S3" target="_blank" title="LILYGO T-Circle-S3">LILYGO T-Circle-S3</a>
-- <a href="https://oshwhub.com/tenclass01/xmini_c3" target="_blank" title="XiaGe Mini C3">XiaGe Mini C3</a>
-- <a href="https://oshwhub.com/movecall/cuican-ai-pendant-lights-up-y" target="_blank" title="Movecall CuiCan ESP32S3">CuiCan AI Pendant</a>
-- <a href="https://github.com/WMnologo/xingzhi-ai" target="_blank" title="WMnologo-Xingzhi-1.54">WMnologo-Xingzhi-1.54TFT</a>
-- <a href="https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html" target="_blank" title="SenseCAP Watcher">SenseCAP Watcher</a>
-- <a href="https://www.bilibili.com/video/BV1BHJtz6E2S/" target="_blank" title="ESP-HI Low Cost Robot Dog">ESP-HI Low Cost Robot Dog</a>
+---
 
-<div style="display: flex; justify-content: space-between;">
-  <a href="docs/v1/lichuang-s3.jpg" target="_blank" title="LiChuang ESP32-S3 Development Board">
-    <img src="docs/v1/lichuang-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/espbox3.jpg" target="_blank" title="Espressif ESP32-S3-BOX3">
-    <img src="docs/v1/espbox3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/m5cores3.jpg" target="_blank" title="M5Stack CoreS3">
-    <img src="docs/v1/m5cores3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/atoms3r.jpg" target="_blank" title="AtomS3R + Echo Base">
-    <img src="docs/v1/atoms3r.jpg" width="240" />
-  </a>
-  <a href="docs/v1/magiclick.jpg" target="_blank" title="Magic Button 2.4">
-    <img src="docs/v1/magiclick.jpg" width="240" />
-  </a>
-  <a href="docs/v1/waveshare.jpg" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">
-    <img src="docs/v1/waveshare.jpg" width="240" />
-  </a>
-  <a href="docs/v1/lilygo-t-circle-s3.jpg" target="_blank" title="LILYGO T-Circle-S3">
-    <img src="docs/v1/lilygo-t-circle-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/xmini-c3.jpg" target="_blank" title="XiaGe Mini C3">
-    <img src="docs/v1/xmini-c3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/movecall-cuican-esp32s3.jpg" target="_blank" title="CuiCan">
-    <img src="docs/v1/movecall-cuican-esp32s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/wmnologo_xingzhi_1.54.jpg" target="_blank" title="WMnologo-Xingzhi-1.54">
-    <img src="docs/v1/wmnologo_xingzhi_1.54.jpg" width="240" />
-  </a>
-  <a href="docs/v1/sensecap_watcher.jpg" target="_blank" title="SenseCAP Watcher">
-    <img src="docs/v1/sensecap_watcher.jpg" width="240" />
-  </a>
-  <a href="docs/v1/esp-hi.jpg" target="_blank" title="ESP-HI Low Cost Robot Dog">
-    <img src="docs/v1/esp-hi.jpg" width="240" />
-  </a>
-</div>
+### 3. 计时器
 
-## Software
+适合写作业、练琴、刷牙、游戏限时等桌面日常场景，既能点屏幕一键倒计时，也能直接动口控制。
 
-### Firmware Flashing
+<p align="center">
+  <img src="docs/images/timer.png" width="260" alt="计时器界面" />
+</p>
 
-For beginners, it is recommended to use the firmware that can be flashed without setting up a development environment.
+- **快捷触摸操作**：提供 `1 / 3 / 5 / 10 分钟` 快捷预设，支持 `±1 分` 微调，大按钮一键开始、暂停、继续与重置。
+- **智能语音提醒（联网）**：支持语音设定/暂停/延长时间；倒计时剩余约 10% 时小智主动提醒，时间到达时语音播报并询问是否关闭或延长，若未关闭则会每分钟温柔提醒超时，直到说「关闭」或「延长几分钟」。
+- **离线可用**：断网时仍可使用屏幕倒计时、本地提醒音和弹窗操作。
 
-The firmware connects to the official [xiaozhi.me](https://xiaozhi.me) server by default. Personal users can register an account to use the Qwen real-time model for free.
+---
 
-👉 [Beginner's Firmware Flashing Guide](https://ccnphfhqs21z.feishu.cn/wiki/Zpz4wXBtdimBrLk25WdcXzxcnNS)
+### 4. 日常提醒
 
-### Development Environment
+用温柔清晰的方式陪伴孩子养成生活好习惯，而不是冷冰冰的反复催促。所有提醒均保存在设备本地，断网或重启后照常生效。
 
-- Cursor or VSCode
-- Install the ESP-IDF plugin. The minimum SDK is [ESP-IDF v6.0.1](https://github.com/espressif/esp-idf/releases/tag/v6.0.1); [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is recommended. ESP-IDF 5.x is not supported.
-- Linux is better than Windows for faster compilation and fewer driver issues
-- This project uses Google C++ code style, please ensure compliance when submitting code
+<p align="center">
+  <img src="docs/images/reminders.png" width="210" alt="日常事项提醒" />
+  <img src="docs/images/reminders-school.png" width="210" alt="上学准备流程" />
+  <img src="docs/images/reminders-water.png" width="210" alt="喝水提醒确认" />
+</p>
 
-Use the `release/v6.1` branch rather than the `v6.1` release tag: an ESP32-C3 Wi-Fi initialization failure with that tag is reported in [#2344](https://github.com/78/xiaozhi-esp32/issues/2344). After switching SDK revisions, run `git submodule update --init --recursive` in the ESP-IDF directory, source its `export.sh`, and run `idf.py fullclean` in this project before rebuilding.
+- **日常事项与模板**：内置 12 种常见生活习惯模板（起床、刷牙、洗脸、吃早餐、准备上学、检查书包、喝水、眼睛休息、运动、整理玩具、整理书包、睡觉），也支持自定义提醒、重复规则（每天/工作日/周末/自定义星期）及跨午夜安静时段。
+- **可编辑上学准备流程**：默认内置 5 步早晨流程（起床 → 刷牙洗脸 → 吃早餐 → 检查书包 → 准备出门），家长可自由修改每一步时间与生效星期，周末可自动暂停，完成一步顺滑进入下一步。
+- **喝水提醒**：支持自定义提醒间隔与生效时段，孩子点击「喝好了」即可记录今日确认次数与时间（仅记录确认行为，不代表真实饮水量）。
+- **大按钮响应 + 语音管理**：提醒弹窗支持「知道啦 / 稍后提醒 / 完成了 / 今天跳过」；联网后支持自然语音创建、修改、取消和查询提醒。
 
-### Developer Documentation
+---
 
-- [Custom Board Guide](docs/custom-board.md) - Learn how to create custom boards for XiaoZhi AI
-- [OTA Configuration, Activation, and Firmware Updates](docs/ota.md) - Device bootstrap HTTP API and protocol capability reporting
-- [MCP Protocol IoT Control Usage](docs/mcp-usage.md) - Learn how to control IoT devices via MCP protocol
-- [MCP Protocol Interaction Flow](docs/mcp-protocol.md) - Device-side MCP protocol implementation
-- [MQTT + UDP Hybrid Communication Protocol Document](docs/mqtt-udp.md)
-- [A detailed WebSocket communication protocol document](docs/websocket.md)
+## 更多实用功能
 
-## Large Model Configuration
+除了四大核心能力，星期八还整合了桌面设备常用的日常工具，均采用统一的「纸感票据风」界面：
 
-If you already have a XiaoZhi AI chatbot device and have connected to the official server, you can log in to the [xiaozhi.me](https://xiaozhi.me) console for configuration.
+| 功能 | 实机截图 | 简要说明 |
+| :--- | :---: | :--- |
+| **AI 语音对话** | <img src="docs/images/ai-chat.png" width="150" alt="AI 语音对话" /> | 保留小智原有语音交互，支持「你好小智」唤醒、聊天问答与语音控制设备功能（需联网）。 |
+| **闹钟** | <img src="docs/images/alarm.png" width="150" alt="闹钟" /> | 离线持久化多组闹钟，支持每天/工作日/单次重复与贪睡；联网时到点触发小智语音播报。 |
+| **在线音乐** | <img src="docs/images/music.png" width="150" alt="在线音乐" /> | 配合第三方音乐 MCP 语音点歌，设备端流式播报，带动态音符条、进度条与上下曲切换。 |
+| **天气** | <img src="docs/images/weather.png" width="150" alt="天气" /> | 首页第二屏入口，联网展示当前气温、逐小时与未来四天预报，支持切换城市。 |
+| **设置与主题** | <img src="docs/images/settings.png" width="150" alt="设置" /> <img src="docs/images/theme-dark.png" width="150" alt="暗黑活力橙主题" /> | 调节亮度、音量、Wi-Fi 配网，并内置 **6 套可切换主题**（鼠尾草浅绿、晨曦蜜桃杏、奶油暖阳黄、柔雾晴空蓝、极简高级灰、暗黑活力橙），支持状态栏一键切换、语音换肤与断电记忆。 |
 
-👉 [Backend Operation Video Tutorial (Old Interface)](https://www.bilibili.com/video/BV1jUCUY2EKM/)
+> 想了解每一项功能的详细玩法与离线/联网边界？请查看 👉 [**docs/功能介绍.md**](docs/功能介绍.md)
 
-## Related Open Source Projects
+---
 
-For server deployment on personal computers, refer to the following open-source projects:
+## 项目特色
 
-- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Python server
-- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Java server
-- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golang server
-- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang) Golang server
+- **站在成熟开源底座之上**：基于小智 ESP32 二次开发，完整保留并善用小智原有的语音唤醒、流式对话与 MCP 工具调用生态。
+- **专为桌面与儿童场景打磨**：从信息密度、大圆角按钮、儿童绘本插图到温柔的提醒反馈，按真实桌面使用习惯重新设计，而非缩小版手机界面。
+- **语音 + 触摸自然协作**：既能对着它直接说话，也能在 480×480 触摸屏上左右滑动、点按、写字、切主题。
+- **离线兜底更安心**：灵感盲盒基础推荐、计时器、日常提醒、闹钟与主题配置均可在断网或重启后独立运行。
+- **深度适配 480×480 AMOLED**：面向微雪 ESP32-S3 2.16 英寸 AMOLED 触摸屏精调排版、内存占用与帧率表现。
 
-Other client projects using the XiaoZhi communication protocol:
+---
 
-- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Python client
-- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Android client
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) Linux client by 100ask
-- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) Bluetooth chip firmware by Sichuan
-- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) QuecPython firmware by Quectel
+## 支持的开发板与首次使用
 
-Custom Assets Tools:
+当前版本针对以下开发板完成适配与实测：
 
-- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator) Custom Assets Generator (Wake words, fonts, emojis, backgrounds)
+- **开发板准确型号**：微雪 **Waveshare ESP32-S3-Touch-AMOLED-2.16**
+- **核心硬件**：ESP32-S3 双核 MCU · 16MB Flash · 8MB Octal PSRAM · 2.16 英寸 `480×480` AMOLED 电容触摸屏（CO5300 + CST9217）· ES8311 + ES7210 双音频芯片与硬件回声消除
 
-## About the Project
+> ⚠️ **注意**：仓库中保留了上游其他开发板目录，但星期八的 480×480 桌面界面与新功能目前**仅适配并测试于微雪 ESP32-S3-Touch-AMOLED-2.16**，不同开发板需要各自对应的固件，不能直接通刷。
 
-This is an open-source ESP32 project, released under the MIT license, allowing anyone to use it for free, including for commercial purposes.
+不懂编程也没关系，我们准备了从确认开发板、下载固件、一键烧录到配网绑定小智的完整图文指南：
 
-We hope this project helps everyone understand AI hardware development and apply rapidly evolving large language models to real hardware devices.
+👉 [**阅读《首次使用教程》**](docs/首次使用教程.md)
 
-If you have any ideas or suggestions, please feel free to raise Issues or join our [Discord](https://discord.gg/C759fGMBcZ) or QQ group: 1095994019
+---
 
-## Star History
+## 在线音乐 MCP 说明
 
-<a href="https://star-history.com/#78/xiaozhi-esp32&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
- </picture>
-</a>
+星期八的「在线音乐」播放器**不内置任何歌曲库**，需要搭配独立的第三方开源项目 **xiaozhi-mcp-music** 使用：
+
+- **参考项目地址**：https://github.com/ABUGG-007/xiaozhi-mcp-music
+
+### 使用前你需要知道
+
+1. **独立部署、持续运行**：`xiaozhi-mcp-music` 是运行在你的电脑、NAS 或服务器上的 Python 桥接服务（`python bridge.py` 或 Windows 下 `run.bat`），通过小智控制台的 MCP 接入点与云端通信。**电脑关机或关闭桥接窗口后，在线点歌功能将不可用**。
+2. **与星期八固件的配合方式**：
+   - `xiaozhi-mcp-music` 负责搜歌（`search_song`）和解析真实音频地址（`get_play_url` / `play_song`）。
+   - 星期八固件在设备端提供 `self.music.play_url`（接收 HTTP/HTTPS 直链并由 ESP32-S3 直接流式解码播放）与 `self.music.control`（暂停/继续/切歌/停止）。
+   - 在官方 `xiaozhi.me` 控制台使用时，请在智能体「角色设定」中引导大模型：**先调用音乐 MCP 获取真实音频直链，再调用设备端 `self.music.play_url` 播放**；若使用支持 `ResourceLink + resources/read` 协议的自建服务端，也可按参考项目说明使用 `play_song`。
+3. **关于 `LOCAL_PLAYER`**：`.env` 中的 `LOCAL_PLAYER` 和 `AUTO_PLAY_LOCAL` 仅用于电脑本地播放器调试，给 ESP32 硬件播歌时保持 `LOCAL_PLAYER=none` 和 `AUTO_PLAY_LOCAL=false` 即可。
+4. **版权与稳定性说明**：MCP 连接成功不代表所有歌曲都能播放，部分歌曲可能受版权、VIP 限制、音源下架或音频格式/重定向差异影响而播放失败。
+
+👉 详细的 14 步安装配置、`.env` 说明、完整角色提示词与播放失败排查，请查看 [**《首次使用教程 · 第六节：首次音乐 MCP 配置》**](docs/首次使用教程.md#6-首次音乐-mcp-配置)。
+
+---
+
+## 开源基础与致谢
+
+星期八 EighthDay **不是**从零独立编写的底层固件，而是基于优秀的开源项目 **小智（XiaoZhi）ESP32** 进行二次开发的作品：
+
+- **上游项目**：小智 AI 聊天机器人（XiaoZhi ESP32）
+- **上游 GitHub 仓库**：https://github.com/78/xiaozhi-esp32
+
+诚挚感谢小智原作者（[78 / 虾哥](https://github.com/78)）以及所有小智开源社区贡献者的卓越工作！
+
+> **独立声明**：星期八 EighthDay 为个人/社区二次开发项目，**并非**小智官方产品、官方分支，亦未获得小智官方背书。
+
+### 功能来源划分
+
+| 类别 | 包含内容 |
+| :--- | :--- |
+| **源自上游小智（XiaoZhi ESP32）** | ESP-IDF 基础工程框架、音频采集/编码/回声消除管线、本地唤醒词引擎、WebSocket / MQTT+UDP 通信协议、Wi-Fi 配网与 OTA 机制、MCP 协议框架、基础板级驱动与小智云端接入能力。 |
+| **星期八 EighthDay 新增与定制** | 480×480「纸感票据风」双页桌面 UI 与 6 套可切换 NVS 持久化主题、**学写字**（实时笔顺/描红/自由写字/实时字典）、**灵感盲盒**（28 项本地活动 + 13 张本地 3D 插图 + 4 阶段界面与语音陪玩）、**计时器**（含 10% 预警/到点/超时语音交互）、**日常提醒**（12 模板 + 上学准备流程 + 喝水确认 + 语音管理 + 离线持久调度）、**闹钟**（含小智语音播报）、**在线音乐**设备端流式 MP3 播放器与 `self.music.*` 直链工具、**天气**实时预报页与对应 PC 模拟器调试支持。 |
+
+### 许可证与版权
+
+本项目完整保留并遵守上游项目的 **MIT License** 开源许可证与原有版权声明，详见仓库根目录的 [LICENSE](LICENSE) 文件。二次开发新增代码同样以 MIT License 开源。
