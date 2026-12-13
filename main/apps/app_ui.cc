@@ -5,8 +5,11 @@
 #include "hanzi_data.h"
 #include "hanzi_dict.h"
 #include "hanzi_lesson.h"
+#include "ideabox_app.h"
+#include "ideabox_art.h"
 #include "material_symbols.h"
 #include "music_app.h"
+#include "routine_app.h"
 #include "timer_app.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
@@ -962,11 +965,13 @@ void AlarmRender();
 void TimerRender();
 void MusicRender();
 void HanziSync();
+void IdeaBoxRender();
+void RoutineRender();
 void RefreshHomeLiveState(const LiveDeviceInfo& info);
 void OpenVolumeModal();
 void CloseVolumeModal();
 
-/* ================= 首页（纸感票据风 · 4 主题实时切换） ================= */
+/* ================= 首页（纸感票据风 · 6 主题 · 双页左右滑动分页） ================= */
 lv_obj_t* g_home_orb = nullptr;
 lv_obj_t* g_home_ring = nullptr;
 lv_obj_t* g_home_online_stamp = nullptr;
@@ -981,6 +986,86 @@ lv_obj_t* g_home_weather_icon = nullptr;
 lv_obj_t* g_home_badge_timer = nullptr;
 lv_obj_t* g_home_badge_alarm = nullptr;
 lv_obj_t* g_home_badge_music = nullptr;
+lv_obj_t* g_home_badge_routine = nullptr;
+lv_obj_t* g_home_pager = nullptr;
+lv_obj_t* g_home_dot[2] = {nullptr, nullptr};
+int g_home_page_index = 0;
+bool g_home_peek_played = false;
+lv_timer_t* g_home_peek_timer = nullptr;
+
+void UpdateHomePagerIndicator(int page_idx) {
+    g_home_page_index = (page_idx != 0) ? 1 : 0;
+    for (int i = 0; i < 2; ++i) {
+        if (g_home_dot[i] == nullptr || !lv_obj_is_valid(g_home_dot[i])) {
+            continue;
+        }
+        const bool active = (i == g_home_page_index);
+        lv_obj_set_size(g_home_dot[i], active ? 18 : 7, 7);
+        lv_obj_set_style_bg_color(g_home_dot[i],
+                                  active ? ui_theme::Accent() : ui_theme::BorderStrong(), 0);
+    }
+    if (g_home_dot[0] != nullptr && lv_obj_is_valid(g_home_dot[0])) {
+        lv_obj_align(g_home_dot[0], LV_ALIGN_LEFT_MID, 14, 0);
+    }
+    if (g_home_dot[1] != nullptr && lv_obj_is_valid(g_home_dot[1])) {
+        lv_obj_align(g_home_dot[1], LV_ALIGN_LEFT_MID, g_home_page_index == 0 ? 38 : 27, 0);
+    }
+}
+
+void ScrollHomeToPage(int page_idx, bool animate) {
+    const int target = (page_idx != 0) ? 1 : 0;
+    UpdateHomePagerIndicator(target);
+    if (g_home_pager != nullptr && lv_obj_is_valid(g_home_pager)) {
+        lv_obj_scroll_to_x(g_home_pager, target * ui_theme::kScreenW,
+                           animate ? LV_ANIM_ON : LV_ANIM_OFF);
+    }
+}
+
+void OnHomePagerScrollEnd(lv_event_t* e) {
+    auto* pager = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (pager == nullptr || !lv_obj_is_valid(pager)) {
+        return;
+    }
+    const int sx = lv_obj_get_scroll_x(pager);
+    UpdateHomePagerIndicator(sx >= ui_theme::kScreenW / 2 ? 1 : 0);
+}
+
+void OnHomePagerToggleClick(lv_event_t*) { ScrollHomeToPage(g_home_page_index == 0 ? 1 : 0, true); }
+
+void HomePeekAnimCb(void* obj, int32_t v) {
+    auto* pager = static_cast<lv_obj_t*>(obj);
+    if (pager != nullptr && lv_obj_is_valid(pager)) {
+        lv_obj_scroll_to_x(pager, v, LV_ANIM_OFF);
+    }
+}
+
+void HomePeekTimerCb(lv_timer_t* timer) {
+    lv_timer_delete(timer);
+    g_home_peek_timer = nullptr;
+    if (g_home_pager == nullptr || !lv_obj_is_valid(g_home_pager) || g_home_page_index != 0) {
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, g_home_pager);
+    lv_anim_set_exec_cb(&a, HomePeekAnimCb);
+    lv_anim_set_values(&a, 0, 28);
+    lv_anim_set_duration(&a, 240);
+    lv_anim_set_playback_duration(&a, 280);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+void ScheduleHomeFirstPeek() {
+    if (g_home_peek_played || g_home_page_index != 0) {
+        return;
+    }
+    g_home_peek_played = true;
+    if (g_home_peek_timer != nullptr) {
+        lv_timer_delete(g_home_peek_timer);
+    }
+    g_home_peek_timer = lv_timer_create(HomePeekTimerCb, 420, nullptr);
+}
 
 /* 首页状态球采用静态柔和光环（随 AI 状态切换色彩），不在 480×480 QSPI 上跑常驻 30fps
  * transform_scale 离屏缩放动画，把 CPU/PSRAM/总线留给音频、唤醒词与触控。 */
@@ -1096,28 +1181,32 @@ void RefreshHomeLiveState(const LiveDeviceInfo& info) {
         }
         SetLabelIfChanged(g_home_badge_music, txt);
     }
+    if (g_home_badge_routine != nullptr && lv_obj_is_valid(g_home_badge_routine)) {
+        const std::string rtxt = routine::RoutineApp::GetInstance().HomeBadgeText();
+        SetLabelIfChanged(g_home_badge_routine, rtxt.c_str());
+    }
 }
 
 void CreateHomePage(lv_obj_t* parent) {
     AddBackground(parent);
     CreateStatusBar(parent, true);
 
-    /* ---------- 1. 纯白纸感票据主卡（y=46..182, 444×136） ---------- */
+    /* ---------- 1. 纯白纸感票据主卡（y=44..176, 444×132） ---------- */
     constexpr int kHeroX = ui_theme::kPagePadX;
-    constexpr int kHeroY = 46;
+    constexpr int kHeroY = 44;
     constexpr int kHeroW = ui_theme::kScreenW - kHeroX * 2; /* 444 */
-    constexpr int kHeroH = 136;
-    constexpr int kHeroDividerY = 92;
+    constexpr int kHeroH = 132;
+    constexpr int kHeroDividerY = 90;
 
     lv_obj_t* hero = MakeCard(parent, kHeroW, kHeroH, ui_theme::kRadiusHero);
     lv_obj_set_pos(hero, kHeroX, kHeroY);
 
     /* 左侧超大时钟数字（48px，主字色） */
     lv_obj_t* clock = MakeDigits(hero, "--:--", ui_theme::TextPrimary(), 48);
-    lv_obj_align(clock, LV_ALIGN_TOP_LEFT, 18, 22);
+    lv_obj_align(clock, LV_ALIGN_TOP_LEFT, 18, 20);
 
     /* 右侧柔和天气内嵌卡（点击进天气页） */
-    lv_obj_t* weather = MakeRect(hero, 152, 68, ui_theme::BgCardCool(), ui_theme::kRadiusInset);
+    lv_obj_t* weather = MakeRect(hero, 152, 66, ui_theme::BgCardCool(), ui_theme::kRadiusInset);
     lv_obj_set_style_border_width(weather, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(weather, ui_theme::BorderCard(), 0);
     lv_obj_set_style_border_opa(weather, LV_OPA_COVER, 0);
@@ -1128,21 +1217,21 @@ void CreateHomePage(lv_obj_t* parent) {
         MakeText(weather, "实时天气", ui_theme::TextSecondary(), TextSize::kSmall, false);
     lv_obj_set_width(g_home_weather_city, 98);
     lv_label_set_long_mode(g_home_weather_city, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_home_weather_city, LV_ALIGN_TOP_LEFT, 10, 7);
+    lv_obj_align(g_home_weather_city, LV_ALIGN_TOP_LEFT, 10, 6);
 
     g_home_weather_icon = CreateWeatherGlyphSlot(weather, 24);
-    lv_obj_align(g_home_weather_icon, LV_ALIGN_TOP_RIGHT, -8, 5);
+    lv_obj_align(g_home_weather_icon, LV_ALIGN_TOP_RIGHT, -8, 4);
     SetWeatherGlyph(g_home_weather_icon, 1, 24);
 
     g_home_weather_temp = MakeDigits(weather, "--°", ui_theme::TextPrimary(), 24);
-    lv_obj_align(g_home_weather_temp, LV_ALIGN_BOTTOM_LEFT, 10, -7);
+    lv_obj_align(g_home_weather_temp, LV_ALIGN_BOTTOM_LEFT, 10, -6);
 
     g_home_weather_desc =
         MakeText(weather, "点击查看", ui_theme::TextSecondary(), TextSize::kSmall, false);
     lv_obj_set_width(g_home_weather_desc, 72);
     lv_obj_set_style_text_align(g_home_weather_desc, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(g_home_weather_desc, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_home_weather_desc, LV_ALIGN_BOTTOM_RIGHT, -10, -9);
+    lv_obj_align(g_home_weather_desc, LV_ALIGN_BOTTOM_RIGHT, -10, -8);
 
     /* 票据中间虚线分隔 + 两侧半圆模切缺口（随当前主题渐变 Y 自动插值匹配） */
     static const lv_point_precise_t kHomeDividerPts[2] = {{12, 0}, {kHeroW - 12, 0}};
@@ -1151,11 +1240,11 @@ void CreateHomePage(lv_obj_t* parent) {
 
     /* 底部票根区：左侧主题强调色日期 + 右侧在线状态纸印章 */
     lv_obj_t* date = MakeText(hero, "--月--日 · --", ui_theme::Accent(), TextSize::kSmall, false);
-    lv_obj_align(date, LV_ALIGN_BOTTOM_LEFT, 18, -10);
+    lv_obj_align(date, LV_ALIGN_BOTTOM_LEFT, 18, -9);
     RegisterClock(clock, date);
     RefreshClocks(true);
 
-    g_home_online_stamp = MakeRect(hero, 56, 24, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    g_home_online_stamp = MakeRect(hero, 56, 22, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
     ui_theme::ApplyPaperStamp(g_home_online_stamp, ui_theme::AccentSoft(),
                               ui_theme::AccentBorder());
     lv_obj_align(g_home_online_stamp, LV_ALIGN_BOTTOM_RIGHT, -16, -7);
@@ -1163,24 +1252,21 @@ void CreateHomePage(lv_obj_t* parent) {
         MakeText(g_home_online_stamp, "在线", ui_theme::Accent(), TextSize::kSmall, true);
     lv_obj_center(g_home_online_label);
 
-    /* ---------- 2. 纯白悬浮胶囊待命条（y=192..248, 444×56，精简单行不拥挤） ---------- */
-    lv_obj_t* ai = MakeCard(parent, kHeroW, 56, ui_theme::kRadiusPill);
-    lv_obj_set_pos(ai, kHeroX, 192);
+    /* ---------- 2. 悬浮胶囊待命条（y=184..236, 444×52） ---------- */
+    lv_obj_t* ai = MakeCard(parent, kHeroW, 52, ui_theme::kRadiusPill);
+    lv_obj_set_pos(ai, kHeroX, 184);
     EnableClick(ai, OnNavTo, const_cast<char*>("ai"));
 
-    /* 左侧主题强调色状态核心圆（外圈浅柔环 34px + 实心强调色 14px） */
-    g_home_ring = MakeRect(ai, 34, 34, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    g_home_ring = MakeRect(ai, 32, 32, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
     lv_obj_align(g_home_ring, LV_ALIGN_LEFT_MID, 12, 0);
     g_home_orb = MakeRect(g_home_ring, 14, 14, ui_theme::Accent(), LV_RADIUS_CIRCLE);
     lv_obj_center(g_home_orb);
 
-    /* 单行垂直居中，清爽留白 */
     g_home_ai_title = MakeText(ai, "小智正在待命", ui_theme::TextPrimary(), TextSize::kBody, false);
     lv_obj_set_width(g_home_ai_title, 248);
     lv_label_set_long_mode(g_home_ai_title, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_home_ai_title, LV_ALIGN_LEFT_MID, 58, 0);
+    lv_obj_align(g_home_ai_title, LV_ALIGN_LEFT_MID, 54, 0);
 
-    /* 右侧状态纸印章（点印章快捷启停语音对话）+ 主题色右箭头 */
     g_home_ai_stamp = MakeRect(ai, 62, 24, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
     ui_theme::ApplyPaperStamp(g_home_ai_stamp, ui_theme::AccentSoft(), ui_theme::AccentBorder());
     lv_obj_align(g_home_ai_stamp, LV_ALIGN_RIGHT_MID, -36, 0);
@@ -1193,8 +1279,28 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_obj_t* ai_chev = MakeIcon20(ai, MATERIAL_SYMBOLS_KEYBOARD_ARROW_RIGHT, ui_theme::Accent());
     lv_obj_align(ai_chev, LV_ALIGN_RIGHT_MID, -10, 0);
 
-    /* ---------- 3. 底部 2×3 低饱和粉彩六宫格（计时器/闹钟/天气/在线音乐/学写字/设置） ----------
-     */
+    /* ---------- 3. 底部两页可左右滑动功能区（y=244..440, 480×196） ---------- */
+    g_home_pager = lv_obj_create(parent);
+    Reset(g_home_pager);
+    lv_obj_set_pos(g_home_pager, 0, 244);
+    lv_obj_set_size(g_home_pager, ui_theme::kScreenW, 196);
+    lv_obj_add_flag(g_home_pager, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_home_pager, LV_OBJ_FLAG_SCROLL_ONE);
+    lv_obj_clear_flag(g_home_pager, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_clear_flag(g_home_pager, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_scroll_dir(g_home_pager, LV_DIR_HOR);
+    lv_obj_set_scroll_snap_x(g_home_pager, LV_SCROLL_SNAP_START);
+    lv_obj_set_scrollbar_mode(g_home_pager, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(g_home_pager, OnHomePagerScrollEnd, LV_EVENT_SCROLL_END, nullptr);
+
+    /* --- 第一页（x=0）：3列×2行六宫格（计时器/灵感盲盒/日常提醒 | 闹钟/学写字/在线音乐） --- */
+    lv_obj_t* page1 = lv_obj_create(g_home_pager);
+    Reset(page1);
+    lv_obj_set_pos(page1, 0, 0);
+    lv_obj_set_size(page1, ui_theme::kScreenW, 196);
+    lv_obj_add_flag(page1, LV_OBJ_FLAG_SNAPPABLE);
+    lv_obj_clear_flag(page1, LV_OBJ_FLAG_GESTURE_BUBBLE);
+
     struct TileSpec {
         const char* icon;
         const char* title;
@@ -1206,16 +1312,16 @@ void CreateHomePage(lv_obj_t* parent) {
     const TileSpec tiles[6] = {
         {MATERIAL_SYMBOLS_SCHEDULE, "计时器", "timer", ui_theme::TileApricotFg(),
          ui_theme::TileApricotBg(), &g_home_badge_timer},
+        {MATERIAL_SYMBOLS_STAR, "灵感盲盒", "ideabox", ui_theme::TileMistFg(),
+         ui_theme::TileMistBg(), nullptr},
+        {MATERIAL_SYMBOLS_NOTIFICATIONS, "日常提醒", "routine", ui_theme::TileSageFg(),
+         ui_theme::TileSageBg(), &g_home_badge_routine},
         {MATERIAL_SYMBOLS_ALARM, "闹钟", "alarm", ui_theme::TileButterFg(),
          ui_theme::TileButterBg(), &g_home_badge_alarm},
-        {MATERIAL_SYMBOLS_BRIGHTNESS_6, "天气", "weather", ui_theme::TileMistFg(),
-         ui_theme::TileMistBg(), nullptr},
-        {MATERIAL_SYMBOLS_MUSIC_NOTE, "在线音乐", "music", ui_theme::TileMintFg(),
-         ui_theme::TileMintBg(), &g_home_badge_music},
         {MATERIAL_SYMBOLS_EDIT_SQUARE, "学写字", "hanzi", ui_theme::TileEucalyptusFg(),
          ui_theme::TileEucalyptusBg(), nullptr},
-        {MATERIAL_SYMBOLS_SETTINGS, "设置", "settings", ui_theme::TileSageFg(),
-         ui_theme::TileSageBg(), nullptr},
+        {MATERIAL_SYMBOLS_MUSIC_NOTE, "在线音乐", "music", ui_theme::TileMintFg(),
+         ui_theme::TileMintBg(), &g_home_badge_music},
     };
     for (int i = 0; i < 6; ++i) {
         const int col = i % 3;
@@ -1224,11 +1330,11 @@ void CreateHomePage(lv_obj_t* parent) {
         constexpr int total_w = ui_theme::kScreenW - margin_x * 2;
         constexpr int gap_x = ui_theme::kGridGapX;
         constexpr int tile_w = (total_w - gap_x * 2) / 3;
-        constexpr int tile_h = 96;
+        constexpr int tile_h = 92;
         const int x = margin_x + col * (tile_w + gap_x);
-        const int y = 258 + row * (tile_h + ui_theme::kGridGapY);
+        const int y = row * (tile_h + 8);
 
-        lv_obj_t* tile = MakeCard(parent, tile_w, tile_h, ui_theme::kRadiusCard);
+        lv_obj_t* tile = MakeCard(page1, tile_w, tile_h, ui_theme::kRadiusCard);
         if (ui_theme::IsDark()) {
             lv_obj_set_style_bg_color(tile, ui_theme::BgTileCard(), 0);
             lv_obj_set_style_border_color(tile, ui_theme::BorderTileCard(), 0);
@@ -1238,20 +1344,14 @@ void CreateHomePage(lv_obj_t* parent) {
 
         const lv_color_t box_bg = ui_theme::IsDark() ? ui_theme::TileDarkIconBg() : tiles[i].bg;
         const lv_color_t icon_fg = ui_theme::IsDark() ? ui_theme::TileDarkIconFg() : tiles[i].fg;
-        lv_obj_t* icon_box = MakeRect(tile, 42, 42, box_bg, ui_theme::kRadiusTileIcon);
-        lv_obj_align(icon_box, LV_ALIGN_TOP_MID, 0, 14);
-        if (std::strcmp(tiles[i].page, "weather") == 0) {
-            lv_obj_t* wg = CreateWeatherGlyphSlot(icon_box, 26);
-            lv_obj_center(wg);
-            SetWeatherGlyph(wg, 1, 26);
-        } else {
-            lv_obj_t* ic = MakeIcon20(icon_box, tiles[i].icon, icon_fg);
-            lv_obj_center(ic);
-        }
+        lv_obj_t* icon_box = MakeRect(tile, 40, 40, box_bg, ui_theme::kRadiusTileIcon);
+        lv_obj_align(icon_box, LV_ALIGN_TOP_MID, 0, 12);
+        lv_obj_t* ic = MakeIcon20(icon_box, tiles[i].icon, icon_fg);
+        lv_obj_center(ic);
 
         lv_obj_t* tt =
             MakeText(tile, tiles[i].title, ui_theme::TextPrimary(), TextSize::kBody, true);
-        lv_obj_align(tt, LV_ALIGN_BOTTOM_MID, 0, -13);
+        lv_obj_align(tt, LV_ALIGN_BOTTOM_MID, 0, -11);
 
         if (tiles[i].badge_slot != nullptr) {
             const lv_color_t badge_fg = ui_theme::IsDark() ? ui_theme::Accent() : tiles[i].fg;
@@ -1261,9 +1361,85 @@ void CreateHomePage(lv_obj_t* parent) {
         }
     }
 
+    /* --- 第二页（x=480）：天气 + 设置（与第一页完全一致的磁贴与图标尺寸，按顺序排放） --- */
+    lv_obj_t* page2 = lv_obj_create(g_home_pager);
+    Reset(page2);
+    lv_obj_set_pos(page2, ui_theme::kScreenW, 0);
+    lv_obj_set_size(page2, ui_theme::kScreenW, 196);
+    lv_obj_add_flag(page2, LV_OBJ_FLAG_SNAPPABLE);
+    lv_obj_clear_flag(page2, LV_OBJ_FLAG_GESTURE_BUBBLE);
+
+    struct Page2Tile {
+        const char* icon;
+        const char* title;
+        const char* page;
+        lv_color_t fg;
+        lv_color_t bg;
+        bool weather_glyph;
+    };
+    const Page2Tile p2_tiles[2] = {
+        {MATERIAL_SYMBOLS_BRIGHTNESS_6, "天气", "weather", ui_theme::TileMistFg(),
+         ui_theme::TileMistBg(), true},
+        {MATERIAL_SYMBOLS_SETTINGS, "设置", "settings", ui_theme::TileSageFg(),
+         ui_theme::TileSageBg(), false},
+    };
+    for (int i = 0; i < 2; ++i) {
+        constexpr int margin_x = ui_theme::kPagePadX;
+        constexpr int total_w = ui_theme::kScreenW - margin_x * 2;
+        constexpr int gap_x = ui_theme::kGridGapX;
+        constexpr int tile_w = (total_w - gap_x * 2) / 3;
+        constexpr int tile_h = 92;
+        const int x = margin_x + i * (tile_w + gap_x);
+
+        lv_obj_t* tile = MakeCard(page2, tile_w, tile_h, ui_theme::kRadiusCard);
+        if (ui_theme::IsDark()) {
+            lv_obj_set_style_bg_color(tile, ui_theme::BgTileCard(), 0);
+            lv_obj_set_style_border_color(tile, ui_theme::BorderTileCard(), 0);
+        }
+        lv_obj_set_pos(tile, x, 0);
+        EnableClick(tile, OnNavTo, const_cast<char*>(p2_tiles[i].page));
+
+        const lv_color_t box_bg = ui_theme::IsDark() ? ui_theme::TileDarkIconBg() : p2_tiles[i].bg;
+        const lv_color_t icon_fg = ui_theme::IsDark() ? ui_theme::TileDarkIconFg() : p2_tiles[i].fg;
+        lv_obj_t* icon_box = MakeRect(tile, 40, 40, box_bg, ui_theme::kRadiusTileIcon);
+        lv_obj_align(icon_box, LV_ALIGN_TOP_MID, 0, 12);
+        if (p2_tiles[i].weather_glyph) {
+            lv_obj_t* wg = CreateWeatherGlyphSlot(icon_box, 26);
+            lv_obj_center(wg);
+            SetWeatherGlyph(wg, 1, 26);
+        } else {
+            lv_obj_t* ic = MakeIcon20(icon_box, p2_tiles[i].icon, icon_fg);
+            lv_obj_center(ic);
+        }
+
+        lv_obj_t* tt =
+            MakeText(tile, p2_tiles[i].title, ui_theme::TextPrimary(), TextSize::kBody, true);
+        lv_obj_align(tt, LV_ALIGN_BOTTOM_MID, 0, -11);
+    }
+
+    /* ---------- 4. 底部极简分页圆点（y=446..472，无多余文字，点击圆点亦可切换） ---------- */
+    lv_obj_t* nav_hint =
+        MakeRect(parent, 60, 24, ui_theme::BgCard(), LV_RADIUS_CIRCLE, LV_OPA_TRANSP);
+    lv_obj_align(nav_hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+    EnableClick(nav_hint, OnHomePagerToggleClick, nullptr);
+
+    g_home_dot[0] = MakeRect(nav_hint, 18, 7, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+    lv_obj_align(g_home_dot[0], LV_ALIGN_LEFT_MID, 14, 0);
+    g_home_dot[1] = MakeRect(nav_hint, 7, 7, ui_theme::BorderStrong(), LV_RADIUS_CIRCLE);
+    lv_obj_align(g_home_dot[1], LV_ALIGN_LEFT_MID, 38, 0);
+
+    int initial_page = g_home_page_index;
+#ifndef ESP_PLATFORM
+    if (const char* hp = std::getenv("XZS_HOME_PAGE"); hp != nullptr && hp[0] == '2') {
+        initial_page = 1;
+    }
+#endif
+    ScrollHomeToPage(initial_page, false);
+
     StartHomeOrbAnim();
     WeatherRender();
     RefreshHomeLiveState(QueryDeviceInfo());
+    ScheduleHomeFirstPeek();
 }
 
 /* ================= 全部功能菜单 ================= */
@@ -1340,6 +1516,8 @@ std::vector<std::pair<std::string, std::string>> g_ai_chat_queue;
 std::vector<std::pair<std::string, std::string>> g_ai_chat_history;
 unsigned g_ai_chat_revision = 0;
 unsigned g_ai_seen_chat_revision = 0;
+std::string g_idea_ai_latest_line;
+unsigned g_idea_ai_latest_rev = 0;
 std::vector<std::string> g_ai_echo_pending;
 constexpr size_t kAiMaxBubbles = 32;
 
@@ -1378,6 +1556,10 @@ void AiEnqueueChat(const char* role, const std::string& text) {
         g_ai_chat_history.erase(
             g_ai_chat_history.begin(),
             g_ai_chat_history.begin() + (g_ai_chat_history.size() - kAiMaxBubbles));
+    }
+    if (std::strcmp(role, "assistant") == 0) {
+        g_idea_ai_latest_line = text;
+        ++g_idea_ai_latest_rev;
     }
     ++g_ai_chat_revision;
 }
@@ -4208,6 +4390,2111 @@ void SyncRingModal() {
     lv_obj_move_foreground(g_ring_modal);
 }
 
+/* ================= 灵感盲盒页面（图片优先 · 极简文字 · 语音陪玩 · 游戏化 4 阶段）
+ * ================= */
+enum class IdeaView { kRecommend, kChallenge, kPlay, kCelebrate };
+
+IdeaView g_idea_view = IdeaView::kRecommend;
+lv_obj_t* g_idea_stage_root = nullptr;
+lv_obj_t* g_idea_filter_modal = nullptr;
+lv_obj_t* g_idea_done_modal = nullptr;
+lv_obj_t* g_idea_done_msg = nullptr;
+lv_obj_t* g_idea_done_list = nullptr;
+lv_obj_t* g_idea_dur_btns[5] = {};
+lv_obj_t* g_idea_scene_btns[3] = {};
+lv_obj_t* g_idea_players_btns[3] = {};
+lv_obj_t* g_idea_style_btns[5] = {};
+ideabox::Filter g_idea_edit_filter{};
+unsigned g_idea_seen_rev = 0xFFFFFFFFu;
+std::string g_idea_toast_text;
+std::string g_idea_celebrate_praise;
+
+/* 陪玩阶段实时语音状态 & 轻量动画控件（页面隐藏或切换阶段时自动暂停） */
+constexpr int kIdeaWaveBars = 9;
+constexpr int kIdeaSparkles = 6;
+lv_obj_t* g_idea_play_waves[kIdeaWaveBars] = {};
+lv_obj_t* g_idea_play_state_pill = nullptr;
+lv_obj_t* g_idea_play_state_lbl = nullptr;
+lv_obj_t* g_idea_play_hint_lbl = nullptr;
+lv_obj_t* g_idea_play_prompt_lbl = nullptr;
+lv_obj_t* g_idea_play_mic_lbl = nullptr;
+lv_obj_t* g_idea_sparkles[kIdeaSparkles] = {};
+lv_timer_t* g_idea_anim_timer = nullptr;
+uint32_t g_idea_anim_phase = 0;
+unsigned g_idea_ai_entry_rev = 0;
+unsigned g_idea_ai_shown_rev = 0;
+bool g_idea_play_started = false;
+int g_idea_offline_prompt_idx = 0;
+
+void ResetIdeaStageRefs() {
+    for (int i = 0; i < kIdeaWaveBars; ++i) {
+        g_idea_play_waves[i] = nullptr;
+    }
+    for (int i = 0; i < kIdeaSparkles; ++i) {
+        g_idea_sparkles[i] = nullptr;
+    }
+    g_idea_play_state_pill = nullptr;
+    g_idea_play_state_lbl = nullptr;
+    g_idea_play_hint_lbl = nullptr;
+    g_idea_play_prompt_lbl = nullptr;
+    g_idea_play_mic_lbl = nullptr;
+}
+
+void UpdateIdeaAnimTimerState() {
+    if (g_idea_anim_timer == nullptr) {
+        return;
+    }
+    const UiManager& ui = UiManager::GetInstance();
+    const bool active = ui.IsPageVisible() && ui.CurrentPageId() == "ideabox" &&
+                        (g_idea_view == IdeaView::kPlay || g_idea_view == IdeaView::kCelebrate);
+    if (active) {
+        lv_timer_resume(g_idea_anim_timer);
+    } else {
+        lv_timer_pause(g_idea_anim_timer);
+    }
+}
+
+void IdeaAnimTimerCb(lv_timer_t*) {
+    ++g_idea_anim_phase;
+    if (g_idea_view == IdeaView::kPlay) {
+        static const int kWaveH[8][kIdeaWaveBars] = {
+            {10, 18, 28, 20, 32, 22, 26, 16, 10}, {14, 24, 20, 30, 18, 28, 16, 22, 12},
+            {18, 14, 30, 16, 26, 14, 30, 18, 14}, {12, 26, 16, 24, 34, 20, 22, 14, 16},
+            {16, 20, 26, 32, 20, 30, 18, 24, 12}, {10, 28, 18, 22, 28, 16, 28, 20, 10},
+            {14, 16, 32, 24, 18, 26, 20, 14, 16}, {12, 22, 24, 18, 30, 24, 16, 26, 12},
+        };
+        const int row = static_cast<int>(g_idea_anim_phase % 8);
+        for (int i = 0; i < kIdeaWaveBars; ++i) {
+            if (g_idea_play_waves[i] != nullptr && lv_obj_is_valid(g_idea_play_waves[i])) {
+                lv_obj_set_height(g_idea_play_waves[i], kWaveH[row][i]);
+            }
+        }
+    } else if (g_idea_view == IdeaView::kCelebrate) {
+        for (int i = 0; i < kIdeaSparkles; ++i) {
+            if (g_idea_sparkles[i] != nullptr && lv_obj_is_valid(g_idea_sparkles[i])) {
+                const bool bright = ((g_idea_anim_phase + static_cast<uint32_t>(i)) % 2) == 0;
+                lv_obj_set_style_bg_opa(g_idea_sparkles[i], bright ? LV_OPA_COVER : LV_OPA_50, 0);
+            }
+        }
+    }
+}
+
+/* 离线/初始互动开场题（简短有趣，让孩子一眼看懂，不出现长篇文字墙） */
+const char* IdeaPlayStarterPrompt(const ideabox::Activity& act, int offset) {
+    static const char* kOfflineFun[] = {
+        "耳朵长长尾巴短，爱吃萝卜蹦蹦跳，猜猜我是谁？",
+        "什么东西越洗越脏？想一想大声说出来吧！",
+        "故事接龙：一只背着彩虹书包的小恐龙走进了森林…接下来发生了什么？",
+        "知识小问答：长颈鹿的舌头是什么颜色的？猜猜看！",
+        "记忆挑战：记住这三个词——草莓、火箭、小熊！倒着说一遍吧！",
+        "什么门永远关不上？哈哈，小朋友你猜到了吗？",
+    };
+    if (offset > 0) {
+        constexpr int kCount = static_cast<int>(sizeof(kOfflineFun) / sizeof(kOfflineFun[0]));
+        return kOfflineFun[(offset - 1) % kCount];
+    }
+    switch (act.category) {
+        case ideabox::Category::kRiddle:
+            return "小智已经准备好谜语啦！直接说话或点下方「点我说话」开始猜吧！";
+        case ideabox::Category::kStory:
+            return "我们来玩故事接龙！你先说第一句，或点下方让小智开个头吧！";
+        case ideabox::Category::kMemory:
+            return "小侦探准备好了吗？点下方让小智出记忆小挑战，一起比比眼力！";
+        case ideabox::Category::kSport:
+            return "动起来啦！点下方让小智喊口令，跟着小智一起做动作！";
+        case ideabox::Category::kCraft:
+            return "边做边聊更好玩！点下方让小智给你出创意灵感和夸夸！";
+        default:
+            return "小智陪你一起玩！直接说出你的想法，或点下方「点我说话」开始！";
+    }
+}
+
+const char* IdeaPlayModeTag(const ideabox::Activity& act) {
+    switch (act.category) {
+        case ideabox::Category::kRiddle:
+            return "猜谜 · 脑筋急转弯";
+        case ideabox::Category::kStory:
+            return "故事接龙 · 问答";
+        case ideabox::Category::kMemory:
+            return "记忆 · 观察挑战";
+        case ideabox::Category::kSport:
+            return "口令 · 互动游戏";
+        case ideabox::Category::kCraft:
+            return "创意 · 陪玩搭档";
+        case ideabox::Category::kParentChild:
+            return "亲子 · 互动游戏";
+        default:
+            return "小智 · 互动游戏";
+    }
+}
+
+void StyleFilterChip(lv_obj_t* btn, bool active) {
+    if (btn == nullptr || !lv_obj_is_valid(btn)) {
+        return;
+    }
+    lv_obj_set_style_bg_color(btn, active ? ui_theme::AccentSoft() : ui_theme::BgCardInset(), 0);
+    lv_obj_set_style_border_color(btn, active ? ui_theme::Accent() : ui_theme::BorderCard(), 0);
+    lv_obj_t* lbl = lv_obj_get_child(btn, 0);
+    if (lbl != nullptr && lv_obj_is_valid(lbl)) {
+        lv_obj_set_style_text_color(lbl, active ? ui_theme::Accent() : ui_theme::TextPrimary(), 0);
+    }
+}
+
+void SyncIdeaFilterModalVisuals() {
+    static const int kDurs[5] = {0, 5, 10, 15, 30};
+    for (int i = 0; i < 5; ++i) {
+        StyleFilterChip(g_idea_dur_btns[i], g_idea_edit_filter.duration_min == kDurs[i]);
+    }
+    for (int i = 0; i < 3; ++i) {
+        StyleFilterChip(g_idea_scene_btns[i], static_cast<int>(g_idea_edit_filter.scene) == i);
+        StyleFilterChip(g_idea_players_btns[i], static_cast<int>(g_idea_edit_filter.players) == i);
+    }
+    for (int i = 0; i < 5; ++i) {
+        StyleFilterChip(g_idea_style_btns[i], static_cast<int>(g_idea_edit_filter.style) == i);
+    }
+}
+
+void CloseIdeaModals() {
+    if (g_idea_filter_modal != nullptr && lv_obj_is_valid(g_idea_filter_modal)) {
+        lv_obj_add_flag(g_idea_filter_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (g_idea_done_modal != nullptr && lv_obj_is_valid(g_idea_done_modal)) {
+        lv_obj_add_flag(g_idea_done_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void OpenIdeaHistoryModal() {
+    if (g_idea_done_modal == nullptr || !lv_obj_is_valid(g_idea_done_modal)) {
+        return;
+    }
+    const auto stats = ideabox::IdeaBoxApp::GetInstance().GetStats();
+    if (g_idea_done_msg != nullptr && lv_obj_is_valid(g_idea_done_msg)) {
+        SetLabelIfChanged(g_idea_done_msg, stats.total_completed > 0
+                                               ? "每一次好奇探索都值得为你鼓掌！"
+                                               : "还没有完成记录，挑个好玩的活动试试吧！");
+    }
+    if (g_idea_done_list != nullptr && lv_obj_is_valid(g_idea_done_list)) {
+        std::string txt = "今天已完成 " + std::to_string(stats.today_completed) + " 次 · 累计 " +
+                          std::to_string(stats.total_completed) + " 次";
+        if (!stats.recent.empty()) {
+            txt += "\n最近玩过：";
+            for (size_t i = 0; i < stats.recent.size() && i < 4; ++i) {
+                txt += "\n· " + stats.recent[i].time_str + " " + stats.recent[i].title;
+            }
+        }
+        SetLabelIfChanged(g_idea_done_list, txt.c_str());
+    }
+    lv_obj_clear_flag(g_idea_done_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_idea_done_modal);
+}
+
+void IdeaBoxSyncLiveAi(const LiveDeviceInfo& info) {
+    if (g_idea_view != IdeaView::kPlay) {
+        return;
+    }
+    const char* st_txt = "待命";
+    const char* hint_txt = "直接说话或点下方继续";
+    const char* btn_txt = "点我说话 / 下一题";
+    lv_color_t pill_bg = ui_theme::AccentSoft();
+    lv_color_t pill_bd = ui_theme::AccentBorder();
+    lv_color_t pill_fg = ui_theme::Accent();
+
+    if (info.listening) {
+        st_txt = "聆听中";
+        hint_txt = "我在认真听你说…";
+        btn_txt = "正在听你说…";
+        pill_bg = ui_theme::AccentApricotSoft();
+        pill_bd = ui_theme::AccentApricotBorder();
+        pill_fg = ui_theme::Danger();
+    } else if (std::strcmp(info.state_text, "回复中") == 0) {
+        st_txt = "回答中";
+        hint_txt = "小智正在出题/回应…";
+        btn_txt = "点我打断并回答";
+        pill_bg = ui_theme::TileMistBg();
+        pill_bd = ui_theme::BorderCard();
+        pill_fg = ui_theme::TileMistFg();
+    } else if (!info.wifi_connected) {
+        st_txt = "离线";
+        hint_txt = "离线也可点下方换趣味题";
+        btn_txt = "换一道离线趣味题";
+        pill_bg = ui_theme::BgCardInset();
+        pill_bd = ui_theme::BorderDashed();
+        pill_fg = ui_theme::TextSecondary();
+    }
+
+    if (g_idea_play_state_pill != nullptr && lv_obj_is_valid(g_idea_play_state_pill)) {
+        ui_theme::ApplyPaperStamp(g_idea_play_state_pill, pill_bg, pill_bd);
+    }
+    if (g_idea_play_state_lbl != nullptr && lv_obj_is_valid(g_idea_play_state_lbl)) {
+        SetLabelIfChanged(g_idea_play_state_lbl, st_txt);
+        lv_obj_set_style_text_color(g_idea_play_state_lbl, pill_fg, 0);
+    }
+    if (g_idea_play_hint_lbl != nullptr && lv_obj_is_valid(g_idea_play_hint_lbl)) {
+        SetLabelIfChanged(g_idea_play_hint_lbl, hint_txt);
+    }
+    if (g_idea_play_mic_lbl != nullptr && lv_obj_is_valid(g_idea_play_mic_lbl)) {
+        SetLabelIfChanged(g_idea_play_mic_lbl, btn_txt);
+    }
+
+    /* 仅展示小智最新一句问题/提示（绝不堆叠聊天长文） */
+    std::string latest;
+    unsigned rev = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_ai_chat_mutex);
+        rev = g_idea_ai_latest_rev;
+        if (rev > g_idea_ai_entry_rev && rev != g_idea_ai_shown_rev) {
+            latest = g_idea_ai_latest_line;
+        }
+    }
+    if (!latest.empty() && g_idea_play_prompt_lbl != nullptr &&
+        lv_obj_is_valid(g_idea_play_prompt_lbl)) {
+        g_idea_ai_shown_rev = rev;
+        SetLabelIfChanged(g_idea_play_prompt_lbl, latest.c_str());
+    }
+}
+
+/* ---------------- 灵感盲盒交互事件 ---------------- */
+void OnIdeaBackToRecommend(lv_event_t*) {
+    ideabox::IdeaBoxApp::GetInstance().ExitChallenge();
+    g_idea_view = IdeaView::kRecommend;
+    g_idea_toast_text.clear();
+    IdeaBoxRender();
+}
+
+void OnIdeaStartChallenge(lv_event_t*) {
+    g_idea_toast_text.clear();
+    ideabox::IdeaBoxApp::GetInstance().StartChallenge();
+    g_idea_view = IdeaView::kChallenge;
+    IdeaBoxRender();
+}
+
+void OnIdeaReplaySame(lv_event_t*) {
+    g_idea_toast_text.clear();
+    ideabox::IdeaBoxApp::GetInstance().StartChallenge();
+    g_idea_view = IdeaView::kChallenge;
+    IdeaBoxRender();
+}
+
+void OnIdeaNext(lv_event_t*) {
+    bool fell_back = false;
+    ideabox::IdeaBoxApp::GetInstance().RecommendNext(&fell_back);
+    g_idea_view = IdeaView::kRecommend;
+    g_idea_toast_text = fell_back ? "条件放宽，换了个新灵感！" : "";
+    IdeaBoxRender();
+}
+
+void OnIdeaStepPrev(lv_event_t*) {
+    ideabox::IdeaBoxApp::GetInstance().PrevStep();
+    IdeaBoxRender();
+}
+
+void OnIdeaStepNext(lv_event_t*) {
+    auto& box = ideabox::IdeaBoxApp::GetInstance();
+    const auto& act = box.Current();
+    if (box.ChallengeStep() + 1 >= act.step_count) {
+        g_idea_celebrate_praise = box.MarkCurrentCompleted();
+        g_idea_view = IdeaView::kCelebrate;
+        g_idea_toast_text.clear();
+        IdeaBoxRender();
+        return;
+    }
+    box.NextStep();
+    IdeaBoxRender();
+}
+
+void OnIdeaStepExplain(lv_event_t*) {
+#ifdef ESP_PLATFORM
+    if (!WifiManager::GetInstance().IsConnected()) {
+        g_idea_toast_text = "离线模式：跟着卡片小步骤一步步做就很棒！";
+        IdeaBoxRender();
+        return;
+    }
+    g_idea_toast_text = "小智正在为你讲解这一步…";
+    IdeaBoxRender();
+    Application::GetInstance().PromptVoice("讲解这一步", false);
+#else
+    auto& box = ideabox::IdeaBoxApp::GetInstance();
+    const auto& act = box.Current();
+    const int idx = std::clamp(box.ChallengeStep(), 0, std::max(0, act.step_count - 1));
+    if (XzClient::Get().IsConnected()) {
+        std::string msg = "用小朋友听得懂的话简短讲解「" + std::string(act.title) + "」第 " +
+                          std::to_string(idx + 1) + " 步：" +
+                          std::string(act.steps[idx] ? act.steps[idx] : "");
+        XzClient::Get().SendText(msg);
+        g_idea_toast_text = "小智正在为你讲解这一步…";
+    } else {
+        g_idea_toast_text = "连网后点击可听小智同步讲解和鼓励哦！";
+    }
+    IdeaBoxRender();
+#endif
+}
+
+void EnterIdeaPlayMode(bool trigger_voice_now) {
+    {
+        std::lock_guard<std::mutex> lock(g_ai_chat_mutex);
+        g_idea_ai_entry_rev = g_idea_ai_latest_rev;
+        g_idea_ai_shown_rev = g_idea_ai_latest_rev;
+    }
+    g_idea_offline_prompt_idx = 0;
+    g_idea_play_started = false;
+    g_idea_view = IdeaView::kPlay;
+    g_idea_toast_text.clear();
+    IdeaBoxRender();
+
+    if (!trigger_voice_now) {
+        return;
+    }
+#ifdef ESP_PLATFORM
+    if (WifiManager::GetInstance().IsConnected()) {
+        g_idea_play_started = true;
+        Application::GetInstance().PromptVoice("小智陪我玩", true);
+    }
+#else
+    const auto& act = ideabox::IdeaBoxApp::GetInstance().Current();
+    if (XzClient::Get().IsConnected()) {
+        g_idea_play_started = true;
+        std::string prompt =
+            "小智陪我玩「" + std::string(act.title) + "」：" + std::string(act.ai_play_guide);
+        XzClient::Get().SendText(prompt);
+    }
+#endif
+}
+
+void OnIdeaPlayWithAi(lv_event_t*) { EnterIdeaPlayMode(true); }
+
+void OnIdeaPlayTalk(lv_event_t*) {
+    static uint32_t last_ms = 0;
+    const uint32_t now = lv_tick_get();
+    if (last_ms != 0 && (now - last_ms) < 350) {
+        return;
+    }
+    last_ms = now;
+
+    const auto& act = ideabox::IdeaBoxApp::GetInstance().Current();
+#ifdef ESP_PLATFORM
+    if (!WifiManager::GetInstance().IsConnected()) {
+        ++g_idea_offline_prompt_idx;
+        if (g_idea_play_prompt_lbl != nullptr && lv_obj_is_valid(g_idea_play_prompt_lbl)) {
+            SetLabelIfChanged(g_idea_play_prompt_lbl,
+                              IdeaPlayStarterPrompt(act, g_idea_offline_prompt_idx));
+        }
+        return;
+    }
+    if (!g_idea_play_started) {
+        g_idea_play_started = true;
+        Application::GetInstance().PromptVoice("小智陪我玩", true);
+    } else {
+        Application::GetInstance().ToggleChatState();
+    }
+#else
+    if (XzClient::Get().IsConnected()) {
+        XzClient::Get().SendText(g_idea_play_started ? "请继续下一题，简短一点适合小朋友！"
+                                                     : ("小智陪我玩「" + std::string(act.title) +
+                                                        "」：" + std::string(act.ai_play_guide)));
+        g_idea_play_started = true;
+    } else {
+        ++g_idea_offline_prompt_idx;
+        if (g_idea_play_prompt_lbl != nullptr && lv_obj_is_valid(g_idea_play_prompt_lbl)) {
+            SetLabelIfChanged(g_idea_play_prompt_lbl,
+                              IdeaPlayStarterPrompt(act, g_idea_offline_prompt_idx));
+        }
+    }
+#endif
+}
+
+void OnIdeaPlaySwitchGame(lv_event_t*) {
+    ideabox::IdeaBoxApp::GetInstance().RecommendNext(nullptr);
+    EnterIdeaPlayMode(true);
+}
+
+void OnIdeaMarkDone(lv_event_t*) {
+    g_idea_celebrate_praise = ideabox::IdeaBoxApp::GetInstance().MarkCurrentCompleted();
+    g_idea_view = IdeaView::kCelebrate;
+    g_idea_toast_text.clear();
+    IdeaBoxRender();
+}
+
+void OnIdeaOpenFilter(lv_event_t*) {
+    if (g_idea_filter_modal == nullptr || !lv_obj_is_valid(g_idea_filter_modal)) {
+        return;
+    }
+    g_idea_edit_filter = ideabox::IdeaBoxApp::GetInstance().GetFilter();
+    SyncIdeaFilterModalVisuals();
+    lv_obj_clear_flag(g_idea_filter_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_idea_filter_modal);
+}
+
+void OnIdeaOpenStats(lv_event_t*) { OpenIdeaHistoryModal(); }
+
+void OnIdeaFilterDur(lv_event_t* e) {
+    g_idea_edit_filter.duration_min =
+        static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    SyncIdeaFilterModalVisuals();
+}
+
+void OnIdeaFilterScene(lv_event_t* e) {
+    g_idea_edit_filter.scene =
+        static_cast<ideabox::Scene>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    SyncIdeaFilterModalVisuals();
+}
+
+void OnIdeaFilterPlayers(lv_event_t* e) {
+    g_idea_edit_filter.players =
+        static_cast<ideabox::Players>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    SyncIdeaFilterModalVisuals();
+}
+
+void OnIdeaFilterStyle(lv_event_t* e) {
+    g_idea_edit_filter.style =
+        static_cast<ideabox::Style>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    SyncIdeaFilterModalVisuals();
+}
+
+void OnIdeaFilterReset(lv_event_t*) {
+    g_idea_edit_filter = ideabox::Filter{};
+    SyncIdeaFilterModalVisuals();
+}
+
+void OnIdeaFilterApply(lv_event_t*) {
+    g_idea_toast_text.clear();
+    ideabox::IdeaBoxApp::GetInstance().SetFilter(g_idea_edit_filter);
+    g_idea_view = IdeaView::kRecommend;
+    CloseIdeaModals();
+    IdeaBoxRender();
+}
+
+void OnIdeaModalClose(lv_event_t*) { CloseIdeaModals(); }
+
+/* 在圆角裁切容器内居中渲染离线 3D 绘本插图（scale=256 为原尺寸 224×126） */
+lv_obj_t* CreateIdeaArtBanner(lv_obj_t* parent, int x, int y, int w, int h, int radius,
+                              ideabox_art::ArtId art_id, uint16_t scale) {
+    lv_obj_t* frame = MakeRect(parent, w, h, ui_theme::BgCardInset(), radius);
+    lv_obj_set_pos(frame, x, y);
+    lv_obj_set_style_clip_corner(frame, true, 0);
+    lv_obj_clear_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+
+    const lv_image_dsc_t* dsc = ideabox_art::GetImage(art_id);
+    if (dsc != nullptr) {
+        lv_obj_t* img = lv_image_create(frame);
+        lv_image_set_src(img, dsc);
+        lv_image_set_scale(img, scale);
+        lv_image_set_antialias(img, true);
+        lv_obj_center(img);
+    }
+    return frame;
+}
+
+void IdeaBoxRender() {
+    auto& box = ideabox::IdeaBoxApp::GetInstance();
+    box.Initialize();
+    g_idea_seen_rev = box.Revision();
+
+    if (g_idea_stage_root == nullptr || !lv_obj_is_valid(g_idea_stage_root)) {
+        return;
+    }
+    ResetIdeaStageRefs();
+    lv_obj_clean(g_idea_stage_root);
+
+    const auto& act = box.Current();
+    const auto stats = box.GetStats();
+    const auto art_id =
+        static_cast<ideabox_art::ArtId>(ideabox::IdeaBoxApp::ArtIdForActivity(act.id));
+
+    constexpr int kCardX = ui_theme::kPagePadX;             /* 18 */
+    constexpr int kCardW = ui_theme::kScreenW - kCardX * 2; /* 444 */
+    const bool is_dark = ui_theme::IsDark();
+    const lv_color_t badge_bg = is_dark ? lv_color_hex(0x161618) : lv_color_hex(0xFFFFFF);
+    const lv_color_t badge_fg = is_dark ? lv_color_hex(0xFFFFFF) : ui_theme::TextPrimary();
+
+    /* ==================== 阶段 0：推荐首页（图片主体 + 大标题 + 一句描述 + 3 大按钮）
+     * ==================== */
+    if (g_idea_view == IdeaView::kRecommend) {
+        lv_obj_t* back = MakeBackButton(g_idea_stage_root, OnBack);
+        lv_obj_set_pos(back, kCardX, 46);
+        lv_obj_t* htitle = MakeText(g_idea_stage_root, "灵感盲盒", ui_theme::TextPrimary(),
+                                    TextSize::kTitle, true);
+        lv_obj_align(htitle, LV_ALIGN_TOP_MID, 0, 48);
+
+        /* 右上角轻量筛选按钮（不强迫填写，有筛选条件时高亮提示） */
+        const auto f = box.GetFilter();
+        const bool has_filter = f.duration_min > 0 || f.scene != ideabox::Scene::kAny ||
+                                f.players != ideabox::Players::kAny ||
+                                f.style != ideabox::Style::kAny;
+        lv_obj_t* fbtn = MakeRect(
+            g_idea_stage_root, 72, 32, has_filter ? ui_theme::Accent() : ui_theme::HeaderChipBg(),
+            ui_theme::kRadiusPill,
+            has_filter ? static_cast<lv_opa_t>(LV_OPA_COVER) : ui_theme::kHeaderChipOpa);
+        lv_obj_set_style_border_width(fbtn, ui_theme::kBorderW, 0);
+        lv_obj_set_style_border_color(fbtn,
+                                      has_filter ? ui_theme::Accent() : ui_theme::BorderCard(), 0);
+        lv_obj_set_style_border_opa(fbtn, LV_OPA_COVER, 0);
+        lv_obj_set_pos(fbtn, ui_theme::kScreenW - kCardX - 72, 48);
+        EnableClick(fbtn, OnIdeaOpenFilter, nullptr);
+        lv_obj_t* fl = MakeText(fbtn, has_filter ? "已筛选" : "筛选",
+                                has_filter ? ui_theme::TextInverse() : ui_theme::TextPrimary(),
+                                TextSize::kSmall, true);
+        lv_obj_center(fl);
+
+        /* 主视觉卡片（y=88..364, 444×276）：大图为主角 + 极简文字 */
+        lv_obj_t* hero = MakeCard(g_idea_stage_root, kCardW, 276, ui_theme::kRadiusHero);
+        lv_obj_set_pos(hero, kCardX, 88);
+
+        /* 色彩鲜明的离线 3D 绘本主插图（428×172，微裁边缘保持饱满画幅） */
+        lv_obj_t* art = CreateIdeaArtBanner(hero, 8, 8, 428, 172, 15, art_id, 490);
+
+        /* 左上角简短标签胶囊（类型 · 时长 · 室内/户外） */
+        char tag_buf[64];
+        std::snprintf(tag_buf, sizeof(tag_buf), "%s · %d分钟 · %s",
+                      ideabox::IdeaBoxApp::StyleName(act.style), act.duration_min,
+                      ideabox::IdeaBoxApp::SceneName(act.scene));
+        lv_obj_t* tag_pill = MakeRect(art, LV_SIZE_CONTENT, 24, badge_bg, LV_RADIUS_CIRCLE, 232);
+        lv_obj_set_style_pad_hor(tag_pill, 10, 0);
+        lv_obj_set_pos(tag_pill, 10, 10);
+        lv_obj_t* tag_lbl = MakeText(tag_pill, tag_buf, badge_fg, TextSize::kSmall, true);
+        lv_obj_center(tag_lbl);
+
+        /* 右上角：需家长陪伴优先醒目标注；否则显示温和完成次数入口 */
+        if (act.needs_parent) {
+            lv_obj_t* pb = MakeRect(art, LV_SIZE_CONTENT, 24, ui_theme::AccentApricot(),
+                                    LV_RADIUS_CIRCLE, 238);
+            lv_obj_set_style_pad_hor(pb, 10, 0);
+            lv_obj_align(pb, LV_ALIGN_TOP_RIGHT, -10, 10);
+            lv_obj_t* pl =
+                MakeText(pb, "需家长陪伴", ui_theme::TextInverse(), TextSize::kSmall, true);
+            lv_obj_center(pl);
+        } else {
+            char st_buf[24];
+            std::snprintf(st_buf, sizeof(st_buf), "已完成 %d", stats.total_completed);
+            lv_obj_t* sb = MakeRect(art, LV_SIZE_CONTENT, 24, badge_bg, LV_RADIUS_CIRCLE, 224);
+            lv_obj_set_style_pad_hor(sb, 10, 0);
+            lv_obj_align(sb, LV_ALIGN_TOP_RIGHT, -10, 10);
+            EnableClick(sb, OnIdeaOpenStats, nullptr);
+            lv_obj_t* sl = MakeText(sb, st_buf, ui_theme::Accent(), TextSize::kSmall, true);
+            lv_obj_center(sl);
+        }
+
+        if (!g_idea_toast_text.empty()) {
+            lv_obj_t* tb = MakeRect(art, LV_SIZE_CONTENT, 22, badge_bg, LV_RADIUS_CIRCLE, 232);
+            lv_obj_set_style_pad_hor(tb, 10, 0);
+            lv_obj_align(tb, LV_ALIGN_BOTTOM_LEFT, 10, -8);
+            lv_obj_t* tl =
+                MakeText(tb, g_idea_toast_text.c_str(), ui_theme::Accent(), TextSize::kSmall, true);
+            lv_obj_center(tl);
+        }
+
+        /* 醒目大标题 + 一句有趣的挑战描述（绝不堆材料表和步骤墙） */
+        lv_obj_t* title =
+            MakeText(hero, act.title, ui_theme::TextPrimary(), TextSize::kTitle, false);
+        lv_obj_set_width(title, 412);
+        lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(title, 16, 186);
+
+        lv_obj_t* hook =
+            MakeText(hero, act.summary, ui_theme::TextSecondary(), TextSize::kBody, false);
+        lv_obj_set_width(hook, 412);
+        lv_label_set_long_mode(hook, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(hook, 3, 0);
+        lv_obj_set_pos(hook, 16, 224);
+
+        /* 底部 3 个大按钮（开始挑战主按钮 + 换一个 + 陪我玩） */
+        lv_obj_t* b_start = MakePrimaryButton(g_idea_stage_root, 432, 44, "开始挑战",
+                                              OnIdeaStartChallenge, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_start, 24, 372);
+
+        lv_obj_t* b_next = MakeGhostButton(g_idea_stage_root, 202, 40, "换一个", OnIdeaNext,
+                                           nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_next, 32, 422);
+
+        lv_obj_t* b_play =
+            MakeRect(g_idea_stage_root, 202, 40, ui_theme::AccentSoft(), ui_theme::kRadiusPill);
+        lv_obj_set_style_border_width(b_play, ui_theme::kBorderW, 0);
+        lv_obj_set_style_border_color(b_play, ui_theme::AccentBorder(), 0);
+        lv_obj_set_style_border_opa(b_play, LV_OPA_COVER, 0);
+        lv_obj_set_pos(b_play, 246, 422);
+        EnableClick(b_play, OnIdeaPlayWithAi, nullptr);
+        lv_obj_t* pl = MakeText(b_play, "陪我玩", ui_theme::Accent(), TextSize::kBody, true);
+        lv_obj_center(pl);
+
+        UpdateIdeaAnimTimerState();
+        return;
+    }
+
+    /* ==================== 阶段 1：开始挑战（一次只展示 1 步 + 简明材料与安全提示 + 语音讲解）
+     * ==================== */
+    if (g_idea_view == IdeaView::kChallenge) {
+        const int step_idx = std::clamp(box.ChallengeStep(), 0, std::max(0, act.step_count - 1));
+        const bool is_first = (step_idx == 0);
+        const bool is_last = (step_idx + 1 >= act.step_count);
+
+        lv_obj_t* back = MakeBackButton(g_idea_stage_root, OnIdeaBackToRecommend);
+        lv_obj_set_pos(back, kCardX, 46);
+        lv_obj_t* htitle =
+            MakeText(g_idea_stage_root, act.title, ui_theme::TextPrimary(), TextSize::kBody, true);
+        lv_obj_set_width(htitle, 232);
+        lv_label_set_long_mode(htitle, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(htitle, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(htitle, LV_ALIGN_TOP_MID, 0, 52);
+
+        char sbuf[24];
+        std::snprintf(sbuf, sizeof(sbuf), "%d / %d 步", step_idx + 1, act.step_count);
+        lv_obj_t* sbadge =
+            MakeRect(g_idea_stage_root, 76, 30, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+        ui_theme::ApplyPaperStamp(sbadge, ui_theme::AccentSoft(), ui_theme::AccentBorder());
+        lv_obj_set_pos(sbadge, ui_theme::kScreenW - kCardX - 76, 49);
+        lv_obj_t* sbl = MakeText(sbadge, sbuf, ui_theme::Accent(), TextSize::kSmall, true);
+        lv_obj_center(sbl);
+
+        /* 顶部步骤进度条 */
+        lv_obj_t* track = MakeRect(g_idea_stage_root, 432, 6, ui_theme::BgCardInset(), 3);
+        lv_obj_set_pos(track, 24, 88);
+        const int fill_w = (act.step_count > 0) ? (432 * (step_idx + 1) / act.step_count) : 432;
+        lv_obj_t* fill = MakeRect(track, std::max(18, fill_w), 6, ui_theme::Accent(), 3);
+        lv_obj_set_pos(fill, 0, 0);
+
+        /* 挑战主卡片（y=102..364, 444×262） */
+        lv_obj_t* card = MakeCard(g_idea_stage_root, kCardW, 262, ui_theme::kRadiusHero);
+        lv_obj_set_pos(card, kCardX, 102);
+
+        /* 上半区：左侧无裁切 16:9 绘本插图 + 右侧步骤标签与简明材料 */
+        CreateIdeaArtBanner(card, 12, 10, 186, 104, 14, art_id, 214);
+
+        char step_tag[28];
+        std::snprintf(step_tag, sizeof(step_tag), "第 %d 步", step_idx + 1);
+        lv_obj_t* st_pill = MakeRect(card, 72, 24, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+        lv_obj_set_pos(st_pill, 208, 12);
+        lv_obj_t* st_pl =
+            MakeText(st_pill, step_tag, ui_theme::TextInverse(), TextSize::kSmall, true);
+        lv_obj_center(st_pl);
+
+        if (act.needs_parent) {
+            lv_obj_t* ptag =
+                MakeRect(card, 92, 24, ui_theme::AccentApricotSoft(), LV_RADIUS_CIRCLE);
+            ui_theme::ApplyPaperStamp(ptag, ui_theme::AccentApricotSoft(),
+                                      ui_theme::AccentApricotBorder());
+            lv_obj_set_pos(ptag, 286, 12);
+            lv_obj_t* ptl =
+                MakeText(ptag, "需家长陪伴", ui_theme::AccentApricot(), TextSize::kSmall, true);
+            lv_obj_center(ptl);
+        }
+
+        std::string mat_txt = std::string("准备：") + act.materials;
+        lv_obj_t* mat_lbl =
+            MakeText(card, mat_txt.c_str(), ui_theme::TextSecondary(), TextSize::kSmall, false);
+        lv_obj_set_width(mat_lbl, 224);
+        lv_label_set_long_mode(mat_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(mat_lbl, 3, 0);
+        lv_obj_set_pos(mat_lbl, 208, 44);
+
+        /* 中区：当前仅 1 步的操作说明（大字清晰，不铺满全屏） */
+        lv_obj_t* step_box =
+            MakeRect(card, 420, 92, ui_theme::BgCardInset(), ui_theme::kRadiusInset);
+        lv_obj_set_pos(step_box, 12, 122);
+        const char* step_text = (step_idx < act.step_count && act.steps[step_idx] != nullptr)
+                                    ? act.steps[step_idx]
+                                    : "";
+        lv_obj_t* sl =
+            MakeText(step_box, step_text, ui_theme::TextPrimary(), TextSize::kBody, false);
+        lv_obj_set_width(sl, 392);
+        lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(sl, 4, 0);
+        lv_obj_align(sl, LV_ALIGN_LEFT_MID, 14, 0);
+
+        /* 下区：必要安全提示条（简洁明了，绝不省略安全信息） */
+        const bool warn_style = act.needs_parent || !g_idea_toast_text.empty();
+        lv_obj_t* safe_box = MakeRect(
+            card, 420, 34, warn_style ? ui_theme::AccentApricotSoft() : ui_theme::AccentSoft(), 11);
+        lv_obj_set_pos(safe_box, 12, 220);
+        std::string safe_txt = !g_idea_toast_text.empty()
+                                   ? g_idea_toast_text
+                                   : (std::string("安全：") + act.safety_note);
+        lv_obj_t* safe_lbl =
+            MakeText(safe_box, safe_txt.c_str(),
+                     warn_style ? ui_theme::AccentApricot() : ui_theme::TextSecondary(),
+                     TextSize::kSmall, false);
+        lv_obj_set_width(safe_lbl, 398);
+        lv_label_set_long_mode(safe_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_align(safe_lbl, LV_ALIGN_LEFT_MID, 12, 0);
+
+        /* 底部大按钮：上一步 / 小智讲解 / 下一步(我完成了) + 陪我玩 / 返回盲盒 */
+        lv_obj_t* b_prev = MakeGhostButton(g_idea_stage_root, 136, 44, "上一步", OnIdeaStepPrev,
+                                           nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_prev, 24, 372);
+        if (is_first) {
+            lv_obj_set_style_opa(b_prev, LV_OPA_50, 0);
+        }
+
+        lv_obj_t* b_voice =
+            MakeRect(g_idea_stage_root, 144, 44, ui_theme::AccentSoft(), ui_theme::kRadiusPill);
+        lv_obj_set_style_border_width(b_voice, ui_theme::kBorderW, 0);
+        lv_obj_set_style_border_color(b_voice, ui_theme::AccentBorder(), 0);
+        lv_obj_set_style_border_opa(b_voice, LV_OPA_COVER, 0);
+        lv_obj_set_pos(b_voice, 168, 372);
+        EnableClick(b_voice, OnIdeaStepExplain, nullptr);
+        lv_obj_t* vl = MakeText(b_voice, "小智讲解", ui_theme::Accent(), TextSize::kBody, true);
+        lv_obj_center(vl);
+
+        lv_obj_t* b_next =
+            MakePrimaryButton(g_idea_stage_root, 136, 44, is_last ? "我完成了" : "下一步",
+                              OnIdeaStepNext, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_next, 320, 372);
+
+        lv_obj_t* b_play = MakeGhostButton(g_idea_stage_root, 198, 38, "小智陪我玩",
+                                           OnIdeaPlayWithAi, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_play, 36, 424);
+
+        lv_obj_t* b_ret = MakeGhostButton(g_idea_stage_root, 198, 38, "返回盲盒",
+                                          OnIdeaBackToRecommend, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_ret, 246, 424);
+
+        UpdateIdeaAnimTimerState();
+        return;
+    }
+
+    /* ==================== 阶段 2：陪我玩（语音为主 + 动画声波 + 仅显示当前一题）
+     * ==================== */
+    if (g_idea_view == IdeaView::kPlay) {
+        lv_obj_t* back = MakeBackButton(g_idea_stage_root, OnIdeaBackToRecommend);
+        lv_obj_set_pos(back, kCardX, 46);
+        lv_obj_t* htitle = MakeText(g_idea_stage_root, "小智陪我玩", ui_theme::TextPrimary(),
+                                    TextSize::kTitle, true);
+        lv_obj_align(htitle, LV_ALIGN_TOP_MID, 0, 48);
+
+        g_idea_play_state_pill =
+            MakeRect(g_idea_stage_root, 74, 30, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+        ui_theme::ApplyPaperStamp(g_idea_play_state_pill, ui_theme::AccentSoft(),
+                                  ui_theme::AccentBorder());
+        lv_obj_set_pos(g_idea_play_state_pill, ui_theme::kScreenW - kCardX - 74, 49);
+        g_idea_play_state_lbl =
+            MakeText(g_idea_play_state_pill, "待命", ui_theme::Accent(), TextSize::kSmall, true);
+        lv_obj_center(g_idea_play_state_lbl);
+
+        /* 陪玩主卡片（y=88..364, 444×276） */
+        lv_obj_t* card = MakeCard(g_idea_stage_root, kCardW, 276, ui_theme::kRadiusHero);
+        lv_obj_set_pos(card, kCardX, 88);
+
+        /* 上区：左 3D 绘本插图 + 右互动主题与轻量声波动画 */
+        CreateIdeaArtBanner(card, 12, 12, 186, 104, 14, art_id, 214);
+
+        lv_obj_t* mtag =
+            MakeRect(card, LV_SIZE_CONTENT, 24, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_pad_hor(mtag, 10, 0);
+        lv_obj_set_pos(mtag, 210, 12);
+        lv_obj_t* mtag_l =
+            MakeText(mtag, IdeaPlayModeTag(act), ui_theme::Accent(), TextSize::kSmall, true);
+        lv_obj_center(mtag_l);
+
+        lv_obj_t* wave_box =
+            MakeRect(card, 220, 46, ui_theme::BgCardInset(), ui_theme::kRadiusControl);
+        lv_obj_set_pos(wave_box, 210, 42);
+        for (int i = 0; i < kIdeaWaveBars; ++i) {
+            g_idea_play_waves[i] =
+                MakeRect(wave_box, 10, 14 + (i % 3) * 6, ui_theme::Accent(), LV_RADIUS_CIRCLE);
+            lv_obj_align(g_idea_play_waves[i], LV_ALIGN_LEFT_MID, 18 + i * 21, 0);
+        }
+
+        g_idea_play_hint_lbl = MakeText(card, "直接说话或点下方继续", ui_theme::TextSecondary(),
+                                        TextSize::kSmall, false);
+        lv_obj_set_width(g_idea_play_hint_lbl, 220);
+        lv_label_set_long_mode(g_idea_play_hint_lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(g_idea_play_hint_lbl, 210, 96);
+
+        /* 下区：当前问题卡片（只展示当前一题/提示，绝不堆叠聊天长文） */
+        lv_obj_t* qbox = MakeRect(card, 420, 134, ui_theme::BgCardInset(), ui_theme::kRadiusInset);
+        lv_obj_set_pos(qbox, 12, 128);
+
+        lv_obj_t* qcap = MakeText(qbox, act.title, ui_theme::Accent(), TextSize::kSmall, true);
+        lv_obj_set_pos(qcap, 14, 10);
+
+        g_idea_play_prompt_lbl =
+            MakeText(qbox, IdeaPlayStarterPrompt(act, g_idea_offline_prompt_idx),
+                     ui_theme::TextPrimary(), TextSize::kBody, false);
+        lv_obj_set_width(g_idea_play_prompt_lbl, 392);
+        lv_label_set_long_mode(g_idea_play_prompt_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(g_idea_play_prompt_lbl, 4, 0);
+        lv_obj_set_pos(g_idea_play_prompt_lbl, 14, 36);
+
+        /* 底部大按钮：点我说话 / 下一题 + 换个游戏 / 我完成了 / 返回盲盒 */
+        lv_obj_t* b_mic = MakePrimaryButton(g_idea_stage_root, 432, 44, "点我说话 / 下一题",
+                                            OnIdeaPlayTalk, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_mic, 24, 372);
+        g_idea_play_mic_lbl = lv_obj_get_child(b_mic, 0);
+
+        lv_obj_t* b_sw = MakeGhostButton(g_idea_stage_root, 134, 40, "换个游戏",
+                                         OnIdeaPlaySwitchGame, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_sw, 30, 422);
+
+        lv_obj_t* b_dn =
+            MakeRect(g_idea_stage_root, 134, 40, ui_theme::AccentSoft(), ui_theme::kRadiusPill);
+        lv_obj_set_style_border_width(b_dn, ui_theme::kBorderW, 0);
+        lv_obj_set_style_border_color(b_dn, ui_theme::AccentBorder(), 0);
+        lv_obj_set_style_border_opa(b_dn, LV_OPA_COVER, 0);
+        lv_obj_set_pos(b_dn, 173, 422);
+        EnableClick(b_dn, OnIdeaMarkDone, nullptr);
+        lv_obj_t* dnl = MakeText(b_dn, "我完成了", ui_theme::Accent(), TextSize::kBody, true);
+        lv_obj_center(dnl);
+
+        lv_obj_t* b_bk = MakeGhostButton(g_idea_stage_root, 134, 40, "返回盲盒",
+                                         OnIdeaBackToRecommend, nullptr, ui_theme::kRadiusPill);
+        lv_obj_set_pos(b_bk, 316, 422);
+
+        IdeaBoxSyncLiveAi(QueryDeviceInfo());
+        UpdateIdeaAnimTimerState();
+        return;
+    }
+
+    /* ==================== 阶段 3：完成挑战（金星奖杯庆祝 + 温和鼓励 + 3 大按钮，无积分排名）
+     * ==================== */
+    lv_obj_t* back = MakeBackButton(g_idea_stage_root, OnIdeaBackToRecommend);
+    lv_obj_set_pos(back, kCardX, 46);
+    lv_obj_t* htitle =
+        MakeText(g_idea_stage_root, "挑战完成", ui_theme::TextPrimary(), TextSize::kTitle, true);
+    lv_obj_align(htitle, LV_ALIGN_TOP_MID, 0, 48);
+
+    char tbuf[28];
+    std::snprintf(tbuf, sizeof(tbuf), "今日 %d 次", stats.today_completed);
+    lv_obj_t* tbadge =
+        MakeRect(g_idea_stage_root, 78, 30, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    ui_theme::ApplyPaperStamp(tbadge, ui_theme::AccentSoft(), ui_theme::AccentBorder());
+    lv_obj_set_pos(tbadge, ui_theme::kScreenW - kCardX - 78, 49);
+    EnableClick(tbadge, OnIdeaOpenStats, nullptr);
+    lv_obj_t* tbl = MakeText(tbadge, tbuf, ui_theme::Accent(), TextSize::kSmall, true);
+    lv_obj_center(tbl);
+
+    /* 庆祝主卡片（y=88..364, 444×276） */
+    lv_obj_t* card = MakeCard(g_idea_stage_root, kCardW, 276, ui_theme::kRadiusHero);
+    lv_obj_set_pos(card, kCardX, 88);
+
+    /* 3D 金星奖杯气球庆祝插图 */
+    CreateIdeaArtBanner(card, 42, 12, 360, 162, 16, ideabox_art::ArtId::kCelebrate, 412);
+
+    /* 轻量彩色闪烁小礼花圆点（无阴影、极低开销） */
+    static const int kSpX[kIdeaSparkles] = {16, 20, 414, 412, 18, 414};
+    static const int kSpY[kIdeaSparkles] = {24, 96, 26, 102, 154, 152};
+    static const uint32_t kSpCol[kIdeaSparkles] = {0xF5B942, 0xFF7B72, 0x56B881,
+                                                   0x5FA8E8, 0xF29F58, 0xB388EB};
+    for (int i = 0; i < kIdeaSparkles; ++i) {
+        g_idea_sparkles[i] = MakeRect(card, 12, 12, lv_color_hex(kSpCol[i]), LV_RADIUS_CIRCLE);
+        lv_obj_set_pos(g_idea_sparkles[i], kSpX[i], kSpY[i]);
+    }
+
+    lv_obj_t* cheer =
+        MakeText(card, "太棒啦！你完成啦！", ui_theme::Accent(), TextSize::kTitle, true);
+    lv_obj_align(cheer, LV_ALIGN_TOP_MID, 0, 182);
+
+    std::string praise_line = g_idea_celebrate_praise.empty()
+                                  ? ("「" + std::string(act.title) + "」玩得真棒，给你大大的赞！")
+                                  : g_idea_celebrate_praise;
+    lv_obj_t* pl =
+        MakeText(card, praise_line.c_str(), ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_width(pl, 404);
+    lv_label_set_long_mode(pl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(pl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(pl, 3, 0);
+    lv_obj_align(pl, LV_ALIGN_TOP_MID, 0, 222);
+
+    /* 底部操作按钮：换个挑战 / 再玩一次 / 返回盲盒 */
+    lv_obj_t* b_chg = MakePrimaryButton(g_idea_stage_root, 432, 44, "换个挑战", OnIdeaNext, nullptr,
+                                        ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_chg, 24, 372);
+
+    lv_obj_t* b_again = MakeGhostButton(g_idea_stage_root, 202, 40, "再玩一次", OnIdeaReplaySame,
+                                        nullptr, ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_again, 32, 422);
+
+    lv_obj_t* b_home = MakeGhostButton(g_idea_stage_root, 202, 40, "返回盲盒",
+                                       OnIdeaBackToRecommend, nullptr, ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_home, 246, 422);
+
+    UpdateIdeaAnimTimerState();
+}
+
+void CreateIdeaBoxPage(lv_obj_t* parent) {
+    AddBackground(parent);
+    CreateStatusBar(parent);
+
+    /* 全页可切换阶段容器（承载 Header + 内容卡 + 底部大按钮，模态框浮在其上） */
+    g_idea_stage_root = lv_obj_create(parent);
+    Reset(g_idea_stage_root);
+    lv_obj_set_size(g_idea_stage_root, ui_theme::kScreenW, ui_theme::kScreenH);
+    lv_obj_set_pos(g_idea_stage_root, 0, 0);
+    lv_obj_set_style_bg_opa(g_idea_stage_root, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(g_idea_stage_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    if (g_idea_anim_timer == nullptr) {
+        g_idea_anim_timer = lv_timer_create(IdeaAnimTimerCb, 180, nullptr);
+        lv_timer_pause(g_idea_anim_timer);
+    }
+
+    /* 条件筛选弹层 */
+    g_idea_filter_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_idea_filter_modal, 0, 0);
+    EnableClick(g_idea_filter_modal, OnIdeaModalClose, nullptr);
+
+    lv_obj_t* fcard = MakeCard(g_idea_filter_modal, 428, 374, ui_theme::kRadiusHero);
+    lv_obj_center(fcard);
+    EnableClick(fcard, nullptr);
+    lv_obj_clear_flag(fcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    lv_obj_t* ft =
+        MakeText(fcard, "筛选你想玩的活动", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_pos(ft, 20, 14);
+
+    auto make_chip = [](lv_obj_t* p, int x, int y, int w, const char* txt, lv_event_cb_t cb,
+                        intptr_t val) {
+        lv_obj_t* b = MakeRect(p, w, 32, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_border_color(b, ui_theme::BorderCard(), 0);
+        lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_pos(b, x, y);
+        EnableClick(b, cb, reinterpret_cast<void*>(val));
+        lv_obj_t* l = MakeText(b, txt, ui_theme::TextPrimary(), TextSize::kSmall, true);
+        lv_obj_center(l);
+        return b;
+    };
+
+    lv_obj_set_pos(MakeText(fcard, "时长", ui_theme::TextSecondary(), TextSize::kSmall, false), 20,
+                   50);
+    static const char* kDurTxt[5] = {"不限", "5分", "10分", "15分", "30分"};
+    static const int kDurVal[5] = {0, 5, 10, 15, 30};
+    for (int i = 0; i < 5; ++i) {
+        g_idea_dur_btns[i] =
+            make_chip(fcard, 20 + i * 79, 72, 72, kDurTxt[i], OnIdeaFilterDur, kDurVal[i]);
+    }
+
+    lv_obj_set_pos(MakeText(fcard, "场景", ui_theme::TextSecondary(), TextSize::kSmall, false), 20,
+                   114);
+    static const char* kScTxt[3] = {"不限", "室内", "户外"};
+    for (int i = 0; i < 3; ++i) {
+        g_idea_scene_btns[i] =
+            make_chip(fcard, 20 + i * 96, 136, 86, kScTxt[i], OnIdeaFilterScene, i);
+    }
+
+    lv_obj_set_pos(MakeText(fcard, "人数", ui_theme::TextSecondary(), TextSize::kSmall, false), 20,
+                   178);
+    static const char* kPlTxt[3] = {"不限", "独自", "亲子"};
+    for (int i = 0; i < 3; ++i) {
+        g_idea_players_btns[i] =
+            make_chip(fcard, 20 + i * 96, 200, 86, kPlTxt[i], OnIdeaFilterPlayers, i);
+    }
+
+    lv_obj_set_pos(MakeText(fcard, "类型", ui_theme::TextSecondary(), TextSize::kSmall, false), 20,
+                   242);
+    static const char* kStTxt[5] = {"不限", "安静", "运动", "动脑", "动手"};
+    for (int i = 0; i < 5; ++i) {
+        g_idea_style_btns[i] =
+            make_chip(fcard, 20 + i * 79, 264, 72, kStTxt[i], OnIdeaFilterStyle, i);
+    }
+
+    lv_obj_t* fr = MakeGhostButton(fcard, 186, 40, "重置条件", OnIdeaFilterReset, nullptr,
+                                   ui_theme::kRadiusPill);
+    lv_obj_set_pos(fr, 20, 316);
+    lv_obj_t* fa = MakePrimaryButton(fcard, 186, 40, "推荐活动", OnIdeaFilterApply, nullptr,
+                                     ui_theme::kRadiusPill);
+    lv_obj_set_pos(fa, 222, 316);
+    lv_obj_add_flag(g_idea_filter_modal, LV_OBJ_FLAG_HIDDEN);
+
+    /* 温和完成记录弹层（无积分排名无惩罚） */
+    g_idea_done_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_idea_done_modal, 0, 0);
+    EnableClick(g_idea_done_modal, OnIdeaModalClose, nullptr);
+
+    lv_obj_t* dcard = MakeCard(g_idea_done_modal, 400, 300, ui_theme::kRadiusHero);
+    lv_obj_center(dcard);
+    EnableClick(dcard, nullptr);
+    lv_obj_clear_flag(dcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    lv_obj_t* dt = MakeText(dcard, "探索记录", ui_theme::Accent(), TextSize::kTitle, true);
+    lv_obj_align(dt, LV_ALIGN_TOP_MID, 0, 18);
+
+    g_idea_done_msg = MakeText(dcard, "", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_width(g_idea_done_msg, 356);
+    lv_label_set_long_mode(g_idea_done_msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(g_idea_done_msg, 22, 56);
+
+    g_idea_done_list = MakeText(dcard, "", ui_theme::TextSecondary(), TextSize::kSmall, false);
+    lv_obj_set_width(g_idea_done_list, 356);
+    lv_label_set_long_mode(g_idea_done_list, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(g_idea_done_list, 22, 120);
+
+    lv_obj_t* dclose = MakePrimaryButton(dcard, 356, 40, "开心收下", OnIdeaModalClose, nullptr,
+                                         ui_theme::kRadiusPill);
+    lv_obj_set_pos(dclose, 22, 244);
+    lv_obj_add_flag(g_idea_done_modal, LV_OBJ_FLAG_HIDDEN);
+
+#ifndef ESP_PLATFORM
+    if (const char* v = std::getenv("XZS_IDEABOX_VIEW"); v != nullptr) {
+        if (std::strcmp(v, "challenge") == 0) {
+            ideabox::IdeaBoxApp::GetInstance().StartChallenge();
+            g_idea_view = IdeaView::kChallenge;
+        } else if (std::strcmp(v, "play") == 0) {
+            g_idea_view = IdeaView::kPlay;
+        } else if (std::strcmp(v, "celebrate") == 0) {
+            g_idea_celebrate_praise = "完成得真出色！下次想玩什么都可以打开盲盒哦！";
+            g_idea_view = IdeaView::kCelebrate;
+        } else {
+            g_idea_view = IdeaView::kRecommend;
+        }
+    }
+#endif
+
+    IdeaBoxRender();
+}
+
+/* ================= 日常提醒页面（12 模板 + 上学准备流程 + 喝水提醒 + 安静时段） =================
+ */
+int g_routine_tab = 0; /* 0=事项, 1=上学准备, 2=喝水 */
+lv_obj_t* g_routine_tab_btns[3] = {};
+lv_obj_t* g_routine_content = nullptr;
+lv_obj_t* g_routine_bottom_bar = nullptr;
+lv_obj_t* g_routine_preset_modal = nullptr;
+lv_obj_t* g_routine_edit_modal = nullptr;
+lv_obj_t* g_routine_edit_title = nullptr;
+lv_obj_t* g_routine_edit_name_lbl = nullptr;
+lv_obj_t* g_routine_edit_h_lbl = nullptr;
+lv_obj_t* g_routine_edit_m_lbl = nullptr;
+lv_obj_t* g_routine_edit_rep_lbl = nullptr;
+lv_obj_t* g_routine_edit_adv_lbl = nullptr;
+lv_obj_t* g_routine_edit_int_lbl = nullptr;
+lv_obj_t* g_routine_quiet_modal = nullptr;
+lv_obj_t* g_routine_quiet_lbl = nullptr;
+lv_obj_t* g_routine_school_modal = nullptr;
+lv_obj_t* g_routine_school_name_lbl = nullptr;
+lv_obj_t* g_routine_school_h_lbl = nullptr;
+lv_obj_t* g_routine_school_m_lbl = nullptr;
+unsigned g_routine_seen_rev = 0xFFFFFFFFu;
+
+/* 编辑态缓存 */
+uint64_t g_rt_edit_id = 0;
+int g_rt_edit_name_idx = 0;
+std::string g_rt_edit_name = "起床";
+int g_rt_edit_h = 8;
+int g_rt_edit_m = 0;
+uint8_t g_rt_edit_mask = routine::kMaskDaily;
+int g_rt_edit_adv = 0;
+int g_rt_edit_int = 0;
+int g_rt_school_edit_idx = 0;
+int g_rt_school_edit_h = 7;
+int g_rt_school_edit_m = 0;
+routine::QuietHours g_rt_edit_quiet{};
+
+/* 跨页温柔提醒弹层（知道啦 / 稍后提醒 / 完成了 / 今天跳过 / 喝好了） */
+lv_obj_t* g_routine_prompt_modal = nullptr;
+lv_obj_t* g_routine_prompt_title = nullptr;
+lv_obj_t* g_routine_prompt_detail = nullptr;
+lv_obj_t* g_routine_prompt_done_lbl = nullptr;
+lv_obj_t* g_routine_prompt_ack_btn = nullptr;
+
+void CloseRoutineModals() {
+    auto hide = [](lv_obj_t* m) {
+        if (m != nullptr && lv_obj_is_valid(m)) {
+            lv_obj_add_flag(m, LV_OBJ_FLAG_HIDDEN);
+        }
+    };
+    hide(g_routine_preset_modal);
+    hide(g_routine_edit_modal);
+    hide(g_routine_quiet_modal);
+    hide(g_routine_school_modal);
+}
+
+void SyncRoutineEditVisuals() {
+    char buf[32];
+    if (g_routine_edit_name_lbl != nullptr && lv_obj_is_valid(g_routine_edit_name_lbl)) {
+        SetLabelIfChanged(g_routine_edit_name_lbl, g_rt_edit_name.c_str());
+    }
+    if (g_routine_edit_h_lbl != nullptr && lv_obj_is_valid(g_routine_edit_h_lbl)) {
+        std::snprintf(buf, sizeof(buf), "%02d", g_rt_edit_h);
+        SetLabelIfChanged(g_routine_edit_h_lbl, buf);
+    }
+    if (g_routine_edit_m_lbl != nullptr && lv_obj_is_valid(g_routine_edit_m_lbl)) {
+        std::snprintf(buf, sizeof(buf), "%02d", g_rt_edit_m);
+        SetLabelIfChanged(g_routine_edit_m_lbl, buf);
+    }
+    if (g_routine_edit_rep_lbl != nullptr && lv_obj_is_valid(g_routine_edit_rep_lbl)) {
+        SetLabelIfChanged(g_routine_edit_rep_lbl,
+                          ("重复：" + routine::RoutineApp::RepeatText(g_rt_edit_mask)).c_str());
+    }
+    if (g_routine_edit_adv_lbl != nullptr && lv_obj_is_valid(g_routine_edit_adv_lbl)) {
+        std::snprintf(buf, sizeof(buf), "提前：%d分", g_rt_edit_adv);
+        SetLabelIfChanged(g_routine_edit_adv_lbl, buf);
+    }
+    if (g_routine_edit_int_lbl != nullptr && lv_obj_is_valid(g_routine_edit_int_lbl)) {
+        if (g_rt_edit_int <= 0) {
+            SetLabelIfChanged(g_routine_edit_int_lbl, "间隔：不重复");
+        } else {
+            std::snprintf(buf, sizeof(buf), "间隔：每%d分", g_rt_edit_int);
+            SetLabelIfChanged(g_routine_edit_int_lbl, buf);
+        }
+    }
+}
+
+void OpenRoutineEditor(uint64_t id) {
+    if (g_routine_edit_modal == nullptr || !lv_obj_is_valid(g_routine_edit_modal)) {
+        return;
+    }
+    g_rt_edit_id = id;
+    if (id != 0) {
+        for (const auto& it : routine::RoutineApp::GetInstance().ListItems()) {
+            if (it.id == id) {
+                g_rt_edit_name = it.name;
+                g_rt_edit_h = it.hour;
+                g_rt_edit_m = it.minute;
+                g_rt_edit_mask = it.weekday_mask;
+                g_rt_edit_adv = it.advance_min;
+                g_rt_edit_int = it.repeat_interval_min;
+                break;
+            }
+        }
+        SetLabelIfChanged(g_routine_edit_title, "修改日常提醒");
+    } else {
+        const auto& presets = routine::RoutineApp::Presets();
+        const auto& p = presets[g_rt_edit_name_idx % presets.size()];
+        g_rt_edit_name = p.name;
+        g_rt_edit_h = p.default_hour;
+        g_rt_edit_m = p.default_minute;
+        g_rt_edit_mask = p.default_mask;
+        g_rt_edit_adv = p.default_advance_min;
+        g_rt_edit_int = 0;
+        SetLabelIfChanged(g_routine_edit_title, "新建日常提醒");
+    }
+    SyncRoutineEditVisuals();
+    lv_obj_clear_flag(g_routine_edit_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_routine_edit_modal);
+}
+
+void OnRoutineTabClick(lv_event_t* e) {
+    g_routine_tab = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    RoutineRender();
+}
+
+void OnRoutineOpenPresets(lv_event_t*) {
+    if (g_routine_preset_modal != nullptr && lv_obj_is_valid(g_routine_preset_modal)) {
+        lv_obj_clear_flag(g_routine_preset_modal, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_routine_preset_modal);
+    }
+}
+
+void OnRoutineOpenCustom(lv_event_t*) { OpenRoutineEditor(0); }
+
+void OnRoutinePresetPick(lv_event_t* e) {
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    const auto& presets = routine::RoutineApp::Presets();
+    if (idx >= 0 && idx < static_cast<int>(presets.size())) {
+        const auto& p = presets[idx];
+        routine::RoutineApp::GetInstance().AddItem(p.name, p.default_hour, p.default_minute,
+                                                   p.default_mask, p.default_advance_min, 0);
+    }
+    CloseRoutineModals();
+    RoutineRender();
+}
+
+void OnRoutineItemEdit(lv_event_t* e) {
+    const uint64_t id =
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+    OpenRoutineEditor(id);
+}
+
+void OnRoutineItemToggle(lv_event_t* e) {
+    const uint64_t id =
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+    for (const auto& it : routine::RoutineApp::GetInstance().ListItems()) {
+        if (it.id == id) {
+            routine::RoutineApp::GetInstance().SetItemEnabled(id, !it.enabled);
+            break;
+        }
+    }
+    RoutineRender();
+}
+
+void OnRoutineItemDelete(lv_event_t* e) {
+    const uint64_t id =
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+    routine::RoutineApp::GetInstance().RemoveItem(id);
+    RoutineRender();
+}
+
+void OnRoutineEditNameCycle(lv_event_t*) {
+    static const char* kCustomNames[] = {
+        "起床", "刷牙",     "洗脸",     "吃早餐", "准备上学", "检查书包", "喝水",   "眼睛休息",
+        "运动", "整理玩具", "整理书包", "睡觉",   "练钢琴",   "阅读时间", "写作业", "带美术作业"};
+    constexpr int kCount = static_cast<int>(sizeof(kCustomNames) / sizeof(kCustomNames[0]));
+    g_rt_edit_name_idx = (g_rt_edit_name_idx + 1) % kCount;
+    g_rt_edit_name = kCustomNames[g_rt_edit_name_idx];
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditStepH(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    g_rt_edit_h = (g_rt_edit_h + d + 24) % 24;
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditStepM(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    g_rt_edit_m = (g_rt_edit_m + d + 60) % 60;
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditRepCycle(lv_event_t*) {
+    static const uint8_t kMasks[5] = {routine::kMaskDaily, routine::kMaskWeekday,
+                                      routine::kMaskWeekend, routine::kMaskOnce,
+                                      0x2A /* 周一三五 */};
+    int next = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (g_rt_edit_mask == kMasks[i]) {
+            next = (i + 1) % 5;
+            break;
+        }
+    }
+    g_rt_edit_mask = kMasks[next];
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditAdvCycle(lv_event_t*) {
+    static const int kAdvs[4] = {0, 5, 10, 15};
+    int next = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (g_rt_edit_adv == kAdvs[i]) {
+            next = (i + 1) % 4;
+            break;
+        }
+    }
+    g_rt_edit_adv = kAdvs[next];
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditIntCycle(lv_event_t*) {
+    static const int kInts[4] = {0, 5, 10, 15};
+    int next = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (g_rt_edit_int == kInts[i]) {
+            next = (i + 1) % 4;
+            break;
+        }
+    }
+    g_rt_edit_int = kInts[next];
+    SyncRoutineEditVisuals();
+}
+
+void OnRoutineEditSave(lv_event_t*) {
+    auto& r = routine::RoutineApp::GetInstance();
+    if (g_rt_edit_id != 0) {
+        r.UpdateItem(g_rt_edit_id, g_rt_edit_name, g_rt_edit_h, g_rt_edit_m, g_rt_edit_mask,
+                     g_rt_edit_adv, g_rt_edit_int);
+    } else {
+        r.AddItem(g_rt_edit_name, g_rt_edit_h, g_rt_edit_m, g_rt_edit_mask, g_rt_edit_adv,
+                  g_rt_edit_int);
+    }
+    CloseRoutineModals();
+    RoutineRender();
+}
+
+void SyncQuietModalVisuals() {
+    if (g_routine_quiet_lbl == nullptr || !lv_obj_is_valid(g_routine_quiet_lbl)) {
+        return;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%s  %02d:%02d ~ %02d:%02d",
+                  g_rt_edit_quiet.enabled ? "已开启" : "已关闭", g_rt_edit_quiet.start_hour,
+                  g_rt_edit_quiet.start_minute, g_rt_edit_quiet.end_hour,
+                  g_rt_edit_quiet.end_minute);
+    SetLabelIfChanged(g_routine_quiet_lbl, buf);
+}
+
+void OnRoutineOpenQuiet(lv_event_t*) {
+    if (g_routine_quiet_modal == nullptr || !lv_obj_is_valid(g_routine_quiet_modal)) {
+        return;
+    }
+    g_rt_edit_quiet = routine::RoutineApp::GetInstance().GetQuietHours();
+    SyncQuietModalVisuals();
+    lv_obj_clear_flag(g_routine_quiet_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_routine_quiet_modal);
+}
+
+void OnQuietToggle(lv_event_t*) {
+    g_rt_edit_quiet.enabled = !g_rt_edit_quiet.enabled;
+    SyncQuietModalVisuals();
+}
+
+void OnQuietStartStep(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    int m = (g_rt_edit_quiet.start_hour * 60 + g_rt_edit_quiet.start_minute + d + 1440) % 1440;
+    g_rt_edit_quiet.start_hour = m / 60;
+    g_rt_edit_quiet.start_minute = m % 60;
+    SyncQuietModalVisuals();
+}
+
+void OnQuietEndStep(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    int m = (g_rt_edit_quiet.end_hour * 60 + g_rt_edit_quiet.end_minute + d + 1440) % 1440;
+    g_rt_edit_quiet.end_hour = m / 60;
+    g_rt_edit_quiet.end_minute = m % 60;
+    SyncQuietModalVisuals();
+}
+
+void OnQuietSave(lv_event_t*) {
+    routine::RoutineApp::GetInstance().SetQuietHours(g_rt_edit_quiet);
+    CloseRoutineModals();
+    RoutineRender();
+}
+
+void OnSchoolToggleWeekend(lv_event_t*) {
+    const auto sp = routine::RoutineApp::GetInstance().GetSchoolPlan();
+    if (sp.auto_pause_weekend && sp.weekday_mask == routine::kMaskWeekday) {
+        routine::RoutineApp::GetInstance().SetSchoolWeekdays(routine::kMaskDaily, false);
+    } else {
+        routine::RoutineApp::GetInstance().SetSchoolWeekdays(routine::kMaskWeekday, true);
+    }
+    RoutineRender();
+}
+
+void OnSchoolStepDone(lv_event_t* e) {
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    routine::RoutineApp::GetInstance().MarkSchoolStep(idx, routine::StepState::kDone);
+    RoutineRender();
+}
+
+void OnSchoolStepSkip(lv_event_t* e) {
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    routine::RoutineApp::GetInstance().MarkSchoolStep(idx, routine::StepState::kSkipped);
+    RoutineRender();
+}
+
+void OnSchoolStepSnooze(lv_event_t* e) {
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    routine::RoutineApp::GetInstance().SnoozeSchoolStep(idx, 5);
+    RoutineRender();
+}
+
+void SyncSchoolModalVisuals() {
+    char buf[16];
+    if (g_routine_school_h_lbl != nullptr && lv_obj_is_valid(g_routine_school_h_lbl)) {
+        std::snprintf(buf, sizeof(buf), "%02d", g_rt_school_edit_h);
+        SetLabelIfChanged(g_routine_school_h_lbl, buf);
+    }
+    if (g_routine_school_m_lbl != nullptr && lv_obj_is_valid(g_routine_school_m_lbl)) {
+        std::snprintf(buf, sizeof(buf), "%02d", g_rt_school_edit_m);
+        SetLabelIfChanged(g_routine_school_m_lbl, buf);
+    }
+}
+
+void OnSchoolStepEdit(lv_event_t* e) {
+    if (g_routine_school_modal == nullptr || !lv_obj_is_valid(g_routine_school_modal)) {
+        return;
+    }
+    const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    const auto sp = routine::RoutineApp::GetInstance().GetSchoolPlan();
+    if (idx < 0 || idx >= static_cast<int>(sp.steps.size())) {
+        return;
+    }
+    g_rt_school_edit_idx = idx;
+    g_rt_school_edit_h = sp.steps[idx].hour;
+    g_rt_school_edit_m = sp.steps[idx].minute;
+    if (g_routine_school_name_lbl != nullptr && lv_obj_is_valid(g_routine_school_name_lbl)) {
+        SetLabelIfChanged(g_routine_school_name_lbl, ("调整时间：" + sp.steps[idx].name).c_str());
+    }
+    SyncSchoolModalVisuals();
+    lv_obj_clear_flag(g_routine_school_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_routine_school_modal);
+}
+
+void OnSchoolEditH(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    g_rt_school_edit_h = (g_rt_school_edit_h + d + 24) % 24;
+    SyncSchoolModalVisuals();
+}
+
+void OnSchoolEditM(lv_event_t* e) {
+    const int d = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+    g_rt_school_edit_m = (g_rt_school_edit_m + d + 60) % 60;
+    SyncSchoolModalVisuals();
+}
+
+void OnSchoolEditSave(lv_event_t*) {
+    const auto sp = routine::RoutineApp::GetInstance().GetSchoolPlan();
+    if (g_rt_school_edit_idx >= 0 && g_rt_school_edit_idx < static_cast<int>(sp.steps.size())) {
+        routine::RoutineApp::GetInstance().UpdateSchoolStep(
+            g_rt_school_edit_idx, sp.steps[g_rt_school_edit_idx].name, g_rt_school_edit_h,
+            g_rt_school_edit_m, true);
+    }
+    CloseRoutineModals();
+    RoutineRender();
+}
+
+void OnWaterDrankClick(lv_event_t*) {
+    routine::RoutineApp::GetInstance().ConfirmWaterDrank();
+    RoutineRender();
+}
+
+void OnWaterToggleClick(lv_event_t*) {
+    const auto w = routine::RoutineApp::GetInstance().GetWaterConfig();
+    routine::RoutineApp::GetInstance().SetWaterConfig(!w.enabled, w.interval_min, w.start_hour,
+                                                      w.start_minute, w.end_hour, w.end_minute,
+                                                      w.use_fixed_times, w.fixed_minutes_of_day);
+    RoutineRender();
+}
+
+void OnWaterIntervalCycle(lv_event_t*) {
+    static const int kIvs[4] = {30, 45, 60, 90};
+    const auto w = routine::RoutineApp::GetInstance().GetWaterConfig();
+    int next = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (w.interval_min == kIvs[i]) {
+            next = (i + 1) % 4;
+            break;
+        }
+    }
+    routine::RoutineApp::GetInstance().SetWaterConfig(
+        w.enabled, kIvs[next], w.start_hour, w.start_minute, w.end_hour, w.end_minute, false);
+    RoutineRender();
+}
+
+void OnWaterWindowCycle(lv_event_t*) {
+    static const int kStarts[3] = {7, 8, 9};
+    static const int kEnds[3] = {20, 20, 21};
+    const auto w = routine::RoutineApp::GetInstance().GetWaterConfig();
+    int next = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (w.start_hour == kStarts[i] && w.end_hour == kEnds[i]) {
+            next = (i + 1) % 3;
+            break;
+        }
+    }
+    routine::RoutineApp::GetInstance().SetWaterConfig(w.enabled, w.interval_min, kStarts[next], 0,
+                                                      kEnds[next], 0, w.use_fixed_times,
+                                                      w.fixed_minutes_of_day);
+    RoutineRender();
+}
+
+void OnRoutineModalClose(lv_event_t*) { CloseRoutineModals(); }
+
+void RoutineRender() {
+    auto& app = routine::RoutineApp::GetInstance();
+    app.Initialize();
+    g_routine_seen_rev = app.Revision();
+
+    for (int i = 0; i < 3; ++i) {
+        StyleFilterChip(g_routine_tab_btns[i], i == g_routine_tab);
+    }
+    if (g_routine_bottom_bar != nullptr && lv_obj_is_valid(g_routine_bottom_bar)) {
+        if (g_routine_tab == 0) {
+            lv_obj_clear_flag(g_routine_bottom_bar, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_routine_bottom_bar, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (g_routine_content == nullptr || !lv_obj_is_valid(g_routine_content)) {
+        return;
+    }
+    lv_obj_set_height(g_routine_content, g_routine_tab == 0 ? 276 : 332);
+    lv_obj_clean(g_routine_content);
+    lv_obj_scroll_to_y(g_routine_content, 0, LV_ANIM_OFF);
+
+    constexpr int kW = 444;
+    int y = 0;
+
+    if (g_routine_tab == 0) {
+        /* 安静时段横条 */
+        const auto q = app.GetQuietHours();
+        lv_obj_t* qcard = MakeCard(g_routine_content, kW, 44, ui_theme::kRadiusInset);
+        lv_obj_set_pos(qcard, 0, y);
+        EnableClick(qcard, OnRoutineOpenQuiet, nullptr);
+        char qbuf[64];
+        std::snprintf(qbuf, sizeof(qbuf), "安静时段：%s (%02d:%02d~%02d:%02d)",
+                      q.enabled ? "已开启" : "已关闭", q.start_hour, q.start_minute, q.end_hour,
+                      q.end_minute);
+        lv_obj_t* ql = MakeText(qcard, qbuf, ui_theme::TextSecondary(), TextSize::kSmall, false);
+        lv_obj_align(ql, LV_ALIGN_LEFT_MID, 14, 0);
+        lv_obj_t* qedit = MakeText(qcard, "调整 >", ui_theme::Accent(), TextSize::kSmall, false);
+        lv_obj_align(qedit, LV_ALIGN_RIGHT_MID, -14, 0);
+        y += 52;
+
+        const auto items = app.ListItems();
+        if (items.empty()) {
+            lv_obj_t* empty = MakeCard(g_routine_content, kW, 110, ui_theme::kRadiusCard);
+            lv_obj_set_pos(empty, 0, y);
+            lv_obj_t* el =
+                MakeText(empty, "还没有日常提醒\n点击下方「+ 模板添加」快速选用 12 种生活习惯",
+                         ui_theme::TextSecondary(), TextSize::kBody, true);
+            lv_obj_set_width(el, kW - 36);
+            lv_obj_set_style_text_align(el, LV_TEXT_ALIGN_CENTER, 0);
+            lv_label_set_long_mode(el, LV_LABEL_LONG_WRAP);
+            lv_obj_center(el);
+            return;
+        }
+
+        for (const auto& it : items) {
+            lv_obj_t* card = MakeCard(g_routine_content, kW, 66, ui_theme::kRadiusCard);
+            lv_obj_set_pos(card, 0, y);
+            EnableClick(card, OnRoutineItemEdit,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(it.id)));
+
+            char tbuf[8];
+            std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", it.hour, it.minute);
+            lv_obj_t* tl = MakeDigits(
+                card, tbuf, it.enabled ? ui_theme::TextPrimary() : ui_theme::TextMuted(), 24);
+            lv_obj_align(tl, LV_ALIGN_LEFT_MID, 14, 0);
+
+            lv_obj_t* nl = MakeText(card, it.name.c_str(),
+                                    it.enabled ? ui_theme::TextPrimary() : ui_theme::TextMuted(),
+                                    TextSize::kBody, false);
+            lv_obj_set_width(nl, 180);
+            lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
+            lv_obj_align(nl, LV_ALIGN_TOP_LEFT, 108, 10);
+
+            std::string sub = routine::RoutineApp::RepeatText(it.weekday_mask);
+            if (it.advance_min > 0) {
+                sub += " · 提前" + std::to_string(it.advance_min) + "分";
+            }
+            if (it.repeat_interval_min > 0) {
+                sub += " · 每" + std::to_string(it.repeat_interval_min) + "分";
+            }
+            lv_obj_t* sl =
+                MakeText(card, sub.c_str(), ui_theme::TextSecondary(), TextSize::kSmall, false);
+            lv_obj_set_width(sl, 188);
+            lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+            lv_obj_align(sl, LV_ALIGN_BOTTOM_LEFT, 108, -10);
+
+            lv_obj_t* sw = MakeSwitch(card, it.enabled, nullptr);
+            lv_obj_add_event_cb(sw, OnRoutineItemToggle, LV_EVENT_CLICKED,
+                                reinterpret_cast<void*>(static_cast<uintptr_t>(it.id)));
+            lv_obj_align(sw, LV_ALIGN_RIGHT_MID, -56, 0);
+            lv_obj_clear_flag(sw, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+            lv_obj_t* del = MakeRect(card, 34, 34, ui_theme::BgCardInset(), 10);
+            lv_obj_align(del, LV_ALIGN_RIGHT_MID, -12, 0);
+            EnableClick(del, OnRoutineItemDelete,
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(it.id)));
+            lv_obj_clear_flag(del, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_t* di = MakeIcon20(del, MATERIAL_SYMBOLS_DELETE, ui_theme::TextSecondary());
+            lv_obj_center(di);
+
+            y += 74;
+        }
+        return;
+    }
+
+    if (g_routine_tab == 1) {
+        /* 上学准备流程（可编辑分阶段步骤 + 今日进度 + 周末自动暂停） */
+        const auto sp = app.GetSchoolPlan();
+        const int done = app.SchoolDoneCount();
+        const int active_idx = app.ActiveSchoolStepIndex();
+
+        lv_obj_t* sum = MakeCard(g_routine_content, kW, 56, ui_theme::kRadiusCard);
+        lv_obj_set_pos(sum, 0, y);
+        char pbuf[48];
+        std::snprintf(pbuf, sizeof(pbuf), "今日上学准备：%d / %u 步", done,
+                      static_cast<unsigned>(sp.steps.size()));
+        lv_obj_t* pl = MakeText(sum, pbuf, ui_theme::TextPrimary(), TextSize::kBody, false);
+        lv_obj_align(pl, LV_ALIGN_TOP_LEFT, 14, 8);
+
+        std::string rule = routine::RoutineApp::RepeatText(sp.weekday_mask) +
+                           (sp.auto_pause_weekend ? " · 周末自动暂停" : " · 每天生效");
+        if (!app.IsSchoolActiveToday()) {
+            rule += "（今日暂停）";
+        }
+        lv_obj_t* rl =
+            MakeText(sum, rule.c_str(), ui_theme::TextSecondary(), TextSize::kSmall, false);
+        lv_obj_align(rl, LV_ALIGN_BOTTOM_LEFT, 14, -8);
+
+        lv_obj_t* rbtn = MakeRect(sum, 82, 28, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+        ui_theme::ApplyPaperStamp(rbtn, ui_theme::AccentSoft(), ui_theme::AccentBorder());
+        lv_obj_align(rbtn, LV_ALIGN_RIGHT_MID, -12, 0);
+        EnableClick(rbtn, OnSchoolToggleWeekend, nullptr);
+        lv_obj_t* rbl = MakeText(rbtn, "切换星期", ui_theme::Accent(), TextSize::kSmall, true);
+        lv_obj_center(rbl);
+        y += 64;
+
+        for (size_t i = 0; i < sp.steps.size(); ++i) {
+            const auto& st = sp.steps[i];
+            const bool is_cur = (static_cast<int>(i) == active_idx);
+            const bool is_done = (st.today_state == routine::StepState::kDone);
+            const bool is_skip = (st.today_state == routine::StepState::kSkipped);
+
+            lv_obj_t* card =
+                MakeCard(g_routine_content, kW, is_cur ? 76 : 56, ui_theme::kRadiusCard);
+            if (is_cur) {
+                lv_obj_set_style_border_color(card, ui_theme::Accent(), 0);
+            }
+            lv_obj_set_pos(card, 0, y);
+
+            /* 点击左侧时间区域可修改该步骤时间 */
+            lv_obj_t* tbtn = MakeRect(card, 74, 34, ui_theme::BgCardInset(), 10);
+            lv_obj_set_pos(tbtn, 10, is_cur ? 10 : 11);
+            EnableClick(tbtn, OnSchoolStepEdit, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+            char tbuf[8];
+            std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", st.hour, st.minute);
+            lv_obj_t* tl = MakeText(tbtn, tbuf, ui_theme::Accent(), TextSize::kBody, true);
+            lv_obj_center(tl);
+
+            lv_obj_t* nl =
+                MakeText(card, st.name.c_str(),
+                         (is_done || is_skip) ? ui_theme::TextSecondary() : ui_theme::TextPrimary(),
+                         TextSize::kBody, false);
+            lv_obj_set_pos(nl, 94, is_cur ? 10 : 17);
+
+            if (is_cur) {
+                lv_obj_t* cur_tag = MakeText(card, "当前步骤 · 点时间可改", ui_theme::Accent(),
+                                             TextSize::kSmall, false);
+                lv_obj_set_pos(cur_tag, 94, 42);
+
+                lv_obj_t* b_done = MakePrimaryButton(
+                    card, 72, 32, "完成", OnSchoolStepDone,
+                    reinterpret_cast<void*>(static_cast<intptr_t>(i)), LV_RADIUS_CIRCLE);
+                lv_obj_align(b_done, LV_ALIGN_RIGHT_MID, -10, -14);
+
+                lv_obj_t* b_snz = MakeRect(card, 64, 26, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+                lv_obj_align(b_snz, LV_ALIGN_BOTTOM_RIGHT, -84, -8);
+                EnableClick(b_snz, OnSchoolStepSnooze,
+                            reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+                lv_obj_center(
+                    MakeText(b_snz, "稍后", ui_theme::TextSecondary(), TextSize::kSmall, true));
+
+                lv_obj_t* b_skp = MakeRect(card, 64, 26, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+                lv_obj_align(b_skp, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
+                EnableClick(b_skp, OnSchoolStepSkip,
+                            reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+                lv_obj_center(
+                    MakeText(b_skp, "跳过", ui_theme::TextSecondary(), TextSize::kSmall, true));
+            } else {
+                const char* st_txt = is_done ? "已完成" : (is_skip ? "已跳过" : "等待中");
+                std::string right_s = st_txt;
+                if (is_done && !st.completed_time.empty()) {
+                    right_s += " " + st.completed_time;
+                }
+                lv_obj_t* stl = MakeText(card, right_s.c_str(),
+                                         is_done ? ui_theme::Accent() : ui_theme::TextMuted(),
+                                         TextSize::kSmall, false);
+                lv_obj_align(stl, LV_ALIGN_RIGHT_MID, -14, 0);
+            }
+            y += (is_cur ? 84 : 64);
+        }
+        return;
+    }
+
+    /* Tab 2：喝水提醒 + 「喝好了」确认记录（明确标注仅记录确认行为） */
+    const auto w = app.GetWaterConfig();
+    lv_obj_t* hero = MakeCard(g_routine_content, kW, 134, ui_theme::kRadiusHero);
+    lv_obj_set_pos(hero, 0, y);
+
+    char wbuf[48];
+    std::snprintf(wbuf, sizeof(wbuf), "今日确认喝水：%u 次",
+                  static_cast<unsigned>(w.confirm_times.size()));
+    lv_obj_t* wt = MakeText(hero, wbuf, ui_theme::TextPrimary(), TextSize::kTitle, true);
+    lv_obj_align(wt, LV_ALIGN_TOP_MID, 0, 14);
+
+    lv_obj_t* wnote = MakeText(hero, "仅记录孩子点击「喝好了」的确认行为，不代表真实饮水量",
+                               ui_theme::TextSecondary(), TextSize::kSmall, true);
+    lv_obj_align(wnote, LV_ALIGN_TOP_MID, 0, 48);
+
+    lv_obj_t* drink_btn = MakePrimaryButton(hero, 240, 44, "喝好了！记录一次", OnWaterDrankClick,
+                                            nullptr, ui_theme::kRadiusPill);
+    lv_obj_align(drink_btn, LV_ALIGN_BOTTOM_MID, 0, -14);
+    y += 144;
+
+    /* 喝水配置卡 */
+    lv_obj_t* cfg = MakeCard(g_routine_content, kW, 96, ui_theme::kRadiusCard);
+    lv_obj_set_pos(cfg, 0, y);
+
+    lv_obj_t* cl = MakeText(cfg, "喝水定时提醒", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_pos(cl, 14, 14);
+    lv_obj_t* wsw = MakeSwitch(cfg, w.enabled, OnWaterToggleClick);
+    lv_obj_align(wsw, LV_ALIGN_TOP_RIGHT, -14, 12);
+
+    char ivbuf[32];
+    std::snprintf(ivbuf, sizeof(ivbuf), "间隔：每 %d 分钟", w.interval_min);
+    lv_obj_t* ivbtn = MakeRect(cfg, 198, 34, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(ivbtn, 14, 50);
+    EnableClick(ivbtn, OnWaterIntervalCycle, nullptr);
+    lv_obj_center(MakeText(ivbtn, ivbuf, ui_theme::Accent(), TextSize::kSmall, true));
+
+    char winbuf[40];
+    std::snprintf(winbuf, sizeof(winbuf), "时段：%02d:%02d~%02d:%02d", w.start_hour, w.start_minute,
+                  w.end_hour, w.end_minute);
+    lv_obj_t* winbtn = MakeRect(cfg, 206, 34, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+    lv_obj_set_pos(winbtn, 224, 50);
+    EnableClick(winbtn, OnWaterWindowCycle, nullptr);
+    lv_obj_center(MakeText(winbtn, winbuf, ui_theme::TextPrimary(), TextSize::kSmall, true));
+    y += 104;
+
+    /* 今日确认时间明细 */
+    lv_obj_t* logc = MakeCard(g_routine_content, kW, 74, ui_theme::kRadiusCard);
+    lv_obj_set_pos(logc, 0, y);
+    std::string log_txt = "今日确认时间：";
+    if (w.confirm_times.empty()) {
+        log_txt += "暂无记录";
+    } else {
+        for (size_t i = 0; i < w.confirm_times.size(); ++i) {
+            if (i > 0) {
+                log_txt += " · ";
+            }
+            log_txt += w.confirm_times[i];
+        }
+    }
+    lv_obj_t* ll =
+        MakeText(logc, log_txt.c_str(), ui_theme::TextSecondary(), TextSize::kSmall, false);
+    lv_obj_set_width(ll, kW - 28);
+    lv_label_set_long_mode(ll, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(ll, 14, 14);
+}
+
+void CreateRoutinePage(lv_obj_t* parent) {
+    AddBackground(parent);
+    CreateStatusBar(parent);
+    CreateHeader(parent, "日常提醒");
+
+    constexpr int kCardX = ui_theme::kPagePadX;
+    constexpr int kCardW = ui_theme::kScreenW - kCardX * 2; /* 444 */
+
+    /* 3 个顶部切换页签：事项 / 上学准备 / 喝水 */
+    static const char* kTabs[3] = {"日常事项", "上学准备", "喝水提醒"};
+    for (int i = 0; i < 3; ++i) {
+        constexpr int tw = 142;
+        lv_obj_t* tb = MakeRect(parent, tw, 32, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_width(tb, 1, 0);
+        lv_obj_set_style_border_color(tb, ui_theme::BorderCard(), 0);
+        lv_obj_set_style_border_opa(tb, LV_OPA_COVER, 0);
+        lv_obj_set_pos(tb, kCardX + i * (tw + 9), 86);
+        EnableClick(tb, OnRoutineTabClick, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_center(MakeText(tb, kTabs[i], ui_theme::TextPrimary(), TextSize::kSmall, true));
+        g_routine_tab_btns[i] = tb;
+    }
+
+    /* 主滚动内容区 */
+    g_routine_content = lv_obj_create(parent);
+    Reset(g_routine_content);
+    lv_obj_set_pos(g_routine_content, kCardX, 126);
+    lv_obj_set_size(g_routine_content, kCardW, 276);
+    lv_obj_add_flag(g_routine_content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(g_routine_content, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(g_routine_content, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_pad_bottom(g_routine_content, 12, 0);
+
+    /* 底部操作栏（仅日常事项页签显示，底角安全内缩） */
+    g_routine_bottom_bar = lv_obj_create(parent);
+    Reset(g_routine_bottom_bar);
+    lv_obj_set_pos(g_routine_bottom_bar, 24, 412);
+    lv_obj_set_size(g_routine_bottom_bar, 432, 48);
+
+    lv_obj_t* b_tpl = MakePrimaryButton(g_routine_bottom_bar, 210, 44, "+ 模板添加",
+                                        OnRoutineOpenPresets, nullptr, ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_tpl, 0, 0);
+    lv_obj_t* b_cus = MakeGhostButton(g_routine_bottom_bar, 210, 44, "+ 自定义",
+                                      OnRoutineOpenCustom, nullptr, ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_cus, 222, 0);
+
+    /* 12 预置模板弹层（3列×4行） */
+    g_routine_preset_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_routine_preset_modal, 0, 0);
+    EnableClick(g_routine_preset_modal, OnRoutineModalClose, nullptr);
+
+    lv_obj_t* pcard = MakeCard(g_routine_preset_modal, 424, 384, ui_theme::kRadiusHero);
+    lv_obj_center(pcard);
+    EnableClick(pcard, nullptr);
+    lv_obj_clear_flag(pcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_pos(
+        MakeText(pcard, "选择日常提醒模板", ui_theme::TextPrimary(), TextSize::kBody, false), 20,
+        16);
+
+    const auto& presets = routine::RoutineApp::Presets();
+    for (size_t i = 0; i < presets.size(); ++i) {
+        const int col = static_cast<int>(i % 3);
+        const int row = static_cast<int>(i / 3);
+        lv_obj_t* btn = MakeRect(pcard, 122, 58, ui_theme::BgCardInset(), 12);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn, ui_theme::BorderCard(), 0);
+        lv_obj_set_style_border_opa(btn, LV_OPA_COVER, 0);
+        lv_obj_set_pos(btn, 18 + col * 132, 52 + row * 66);
+        EnableClick(btn, OnRoutinePresetPick, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_t* nl =
+            MakeText(btn, presets[i].name, ui_theme::TextPrimary(), TextSize::kBody, true);
+        lv_obj_align(nl, LV_ALIGN_TOP_MID, 0, 8);
+        char tbuf[8];
+        std::snprintf(tbuf, sizeof(tbuf), "%02d:%02d", presets[i].default_hour,
+                      presets[i].default_minute);
+        lv_obj_t* tl = MakeText(btn, tbuf, ui_theme::TextSecondary(), TextSize::kSmall, true);
+        lv_obj_align(tl, LV_ALIGN_BOTTOM_MID, 0, -6);
+    }
+    lv_obj_t* pclose = MakeGhostButton(pcard, 388, 38, "关闭", OnRoutineModalClose, nullptr,
+                                       ui_theme::kRadiusPill);
+    lv_obj_set_pos(pclose, 18, 326);
+    lv_obj_add_flag(g_routine_preset_modal, LV_OBJ_FLAG_HIDDEN);
+
+    /* 新建/编辑日常提醒弹层 */
+    g_routine_edit_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_routine_edit_modal, 0, 0);
+    EnableClick(g_routine_edit_modal, OnRoutineModalClose, nullptr);
+
+    lv_obj_t* ecard = MakeCard(g_routine_edit_modal, 420, 356, ui_theme::kRadiusHero);
+    lv_obj_center(ecard);
+    EnableClick(ecard, nullptr);
+    lv_obj_clear_flag(ecard, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    g_routine_edit_title =
+        MakeText(ecard, "新建日常提醒", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_pos(g_routine_edit_title, 20, 16);
+
+    lv_obj_t* name_btn = MakeRect(ecard, 380, 40, ui_theme::BgCardInset(), 12);
+    lv_obj_set_pos(name_btn, 20, 50);
+    EnableClick(name_btn, OnRoutineEditNameCycle, nullptr);
+    g_routine_edit_name_lbl =
+        MakeText(name_btn, "起床", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_align(g_routine_edit_name_lbl, LV_ALIGN_LEFT_MID, 14, 0);
+    lv_obj_align(MakeText(name_btn, "点我切换事项 >", ui_theme::Accent(), TextSize::kSmall, false),
+                 LV_ALIGN_RIGHT_MID, -12, 0);
+
+    lv_obj_set_pos(
+        MakeStepButton(ecard, "-", OnRoutineEditStepH, reinterpret_cast<void*>(-1), 44, 42), 20,
+        102);
+    g_routine_edit_h_lbl = MakeDigits(ecard, "08", ui_theme::TextPrimary(), 28);
+    lv_obj_set_pos(g_routine_edit_h_lbl, 80, 108);
+    lv_obj_set_pos(
+        MakeStepButton(ecard, "+", OnRoutineEditStepH, reinterpret_cast<void*>(1), 44, 42), 146,
+        102);
+    lv_obj_set_pos(MakeDigits(ecard, ":", ui_theme::TextSecondary(), 28), 202, 106);
+    lv_obj_set_pos(
+        MakeStepButton(ecard, "-", OnRoutineEditStepM, reinterpret_cast<void*>(-5), 44, 42), 224,
+        102);
+    g_routine_edit_m_lbl = MakeDigits(ecard, "00", ui_theme::TextPrimary(), 28);
+    lv_obj_set_pos(g_routine_edit_m_lbl, 286, 108);
+    lv_obj_set_pos(
+        MakeStepButton(ecard, "+", OnRoutineEditStepM, reinterpret_cast<void*>(5), 44, 42), 356,
+        102);
+
+    auto make_opt_pill = [](lv_obj_t* p, int x, int y, int w, lv_event_cb_t cb) {
+        lv_obj_t* b = MakeRect(p, w, 36, ui_theme::BgCardInset(), LV_RADIUS_CIRCLE);
+        lv_obj_set_pos(b, x, y);
+        EnableClick(b, cb, nullptr);
+        lv_obj_t* l = MakeText(b, "", ui_theme::TextPrimary(), TextSize::kSmall, true);
+        lv_obj_center(l);
+        return l;
+    };
+    g_routine_edit_rep_lbl = make_opt_pill(ecard, 20, 158, 380, OnRoutineEditRepCycle);
+    g_routine_edit_adv_lbl = make_opt_pill(ecard, 20, 204, 184, OnRoutineEditAdvCycle);
+    g_routine_edit_int_lbl = make_opt_pill(ecard, 216, 204, 184, OnRoutineEditIntCycle);
+
+    lv_obj_set_pos(MakeGhostButton(ecard, 184, 42, "取消", OnRoutineModalClose, nullptr,
+                                   ui_theme::kRadiusPill),
+                   20, 294);
+    lv_obj_set_pos(MakePrimaryButton(ecard, 184, 42, "保存", OnRoutineEditSave, nullptr,
+                                     ui_theme::kRadiusPill),
+                   216, 294);
+    lv_obj_add_flag(g_routine_edit_modal, LV_OBJ_FLAG_HIDDEN);
+
+    /* 安静时段编辑弹层 */
+    g_routine_quiet_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_routine_quiet_modal, 0, 0);
+    EnableClick(g_routine_quiet_modal, OnRoutineModalClose, nullptr);
+
+    lv_obj_t* qcard = MakeCard(g_routine_quiet_modal, 404, 256, ui_theme::kRadiusHero);
+    lv_obj_center(qcard);
+    EnableClick(qcard, nullptr);
+    lv_obj_clear_flag(qcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_pos(MakeText(qcard, "安静时段设置（期间不打扰）", ui_theme::TextPrimary(),
+                            TextSize::kBody, false),
+                   20, 16);
+    g_routine_quiet_lbl = MakeText(qcard, "", ui_theme::Accent(), TextSize::kBody, true);
+    lv_obj_align(g_routine_quiet_lbl, LV_ALIGN_TOP_MID, 0, 56);
+
+    lv_obj_set_pos(
+        MakeGhostButton(qcard, 114, 36, "开/关", OnQuietToggle, nullptr, LV_RADIUS_CIRCLE), 20,
+        100);
+    lv_obj_set_pos(
+        MakeStepButton(qcard, "开始-30", OnQuietStartStep, reinterpret_cast<void*>(-30), 114, 36),
+        145, 100);
+    lv_obj_set_pos(
+        MakeStepButton(qcard, "开始+30", OnQuietStartStep, reinterpret_cast<void*>(30), 114, 36),
+        270, 100);
+    lv_obj_set_pos(
+        MakeStepButton(qcard, "结束-30", OnQuietEndStep, reinterpret_cast<void*>(-30), 176, 36), 20,
+        146);
+    lv_obj_set_pos(
+        MakeStepButton(qcard, "结束+30", OnQuietEndStep, reinterpret_cast<void*>(30), 176, 36), 208,
+        146);
+    lv_obj_set_pos(
+        MakeGhostButton(qcard, 176, 40, "取消", OnRoutineModalClose, nullptr, LV_RADIUS_CIRCLE), 20,
+        198);
+    lv_obj_set_pos(
+        MakePrimaryButton(qcard, 176, 40, "保存", OnQuietSave, nullptr, LV_RADIUS_CIRCLE), 208,
+        198);
+    lv_obj_add_flag(g_routine_quiet_modal, LV_OBJ_FLAG_HIDDEN);
+
+    /* 上学准备单步时间编辑弹层 */
+    g_routine_school_modal = MakeRect(parent, 480, 480, ui_theme::ModalScrim(), 0, 125);
+    lv_obj_set_pos(g_routine_school_modal, 0, 0);
+    EnableClick(g_routine_school_modal, OnRoutineModalClose, nullptr);
+
+    lv_obj_t* scard = MakeCard(g_routine_school_modal, 396, 224, ui_theme::kRadiusHero);
+    lv_obj_center(scard);
+    EnableClick(scard, nullptr);
+    lv_obj_clear_flag(scard, LV_OBJ_FLAG_EVENT_BUBBLE);
+    g_routine_school_name_lbl =
+        MakeText(scard, "调整时间", ui_theme::TextPrimary(), TextSize::kBody, false);
+    lv_obj_set_pos(g_routine_school_name_lbl, 20, 18);
+
+    lv_obj_set_pos(MakeStepButton(scard, "-", OnSchoolEditH, reinterpret_cast<void*>(-1), 44, 42),
+                   20, 68);
+    g_routine_school_h_lbl = MakeDigits(scard, "07", ui_theme::TextPrimary(), 28);
+    lv_obj_set_pos(g_routine_school_h_lbl, 78, 74);
+    lv_obj_set_pos(MakeStepButton(scard, "+", OnSchoolEditH, reinterpret_cast<void*>(1), 44, 42),
+                   138, 68);
+    lv_obj_set_pos(MakeDigits(scard, ":", ui_theme::TextSecondary(), 28), 192, 72);
+    lv_obj_set_pos(MakeStepButton(scard, "-", OnSchoolEditM, reinterpret_cast<void*>(-5), 44, 42),
+                   212, 68);
+    g_routine_school_m_lbl = MakeDigits(scard, "00", ui_theme::TextPrimary(), 28);
+    lv_obj_set_pos(g_routine_school_m_lbl, 270, 74);
+    lv_obj_set_pos(MakeStepButton(scard, "+", OnSchoolEditM, reinterpret_cast<void*>(5), 44, 42),
+                   332, 68);
+
+    lv_obj_set_pos(
+        MakeGhostButton(scard, 172, 42, "取消", OnRoutineModalClose, nullptr, LV_RADIUS_CIRCLE), 20,
+        158);
+    lv_obj_set_pos(
+        MakePrimaryButton(scard, 172, 42, "保存", OnSchoolEditSave, nullptr, LV_RADIUS_CIRCLE), 204,
+        158);
+    lv_obj_add_flag(g_routine_school_modal, LV_OBJ_FLAG_HIDDEN);
+
+#ifndef ESP_PLATFORM
+    if (const char* rt = std::getenv("XZS_ROUTINE_TAB"); rt != nullptr && rt[0] != '\0') {
+        const int tv = std::atoi(rt);
+        if (tv >= 0 && tv <= 2) {
+            g_routine_tab = tv;
+        }
+    }
+#endif
+    RoutineRender();
+}
+
+/* ================= 跨页温柔日常提醒弹层（知道啦 / 稍后提醒 / 完成了 / 今天跳过） =================
+ */
+void OnRoutinePromptAck(lv_event_t*) {
+    routine::RoutineApp::GetInstance().RespondAck();
+    music::MusicApp::Get().EndDuck();
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void OnRoutinePromptSnooze(lv_event_t*) {
+    routine::RoutineApp::GetInstance().RespondSnooze(5);
+    music::MusicApp::Get().EndDuck();
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void OnRoutinePromptDone(lv_event_t*) {
+    routine::RoutineApp::GetInstance().RespondDone();
+    music::MusicApp::Get().EndDuck();
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+    RoutineRender();
+}
+
+void OnRoutinePromptSkip(lv_event_t*) {
+    routine::RoutineApp::GetInstance().RespondSkipToday();
+    music::MusicApp::Get().EndDuck();
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+    }
+    RoutineRender();
+}
+
+void EnsureRoutinePromptModal() {
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        return;
+    }
+    lv_obj_t* host = UiManager::GetInstance().OverlayLayer();
+    if (host == nullptr || !lv_obj_is_valid(host)) {
+        return;
+    }
+    g_routine_prompt_modal = MakeRect(host, 480, 480, ui_theme::ModalScrim(), 0, 130);
+    lv_obj_set_pos(g_routine_prompt_modal, 0, 0);
+
+    lv_obj_t* card = MakeCard(g_routine_prompt_modal, 408, 292, ui_theme::kRadiusHero);
+    lv_obj_center(card);
+
+    lv_obj_t* ic_box = MakeRect(card, 48, 48, ui_theme::AccentSoft(), LV_RADIUS_CIRCLE);
+    lv_obj_align(ic_box, LV_ALIGN_TOP_MID, 0, 16);
+    lv_obj_center(MakeIcon20(ic_box, MATERIAL_SYMBOLS_NOTIFICATIONS, ui_theme::Accent()));
+
+    g_routine_prompt_title =
+        MakeText(card, "温柔提醒", ui_theme::TextPrimary(), TextSize::kTitle, true);
+    lv_obj_set_width(g_routine_prompt_title, 368);
+    lv_obj_set_style_text_align(g_routine_prompt_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(g_routine_prompt_title, LV_LABEL_LONG_DOT);
+    lv_obj_align(g_routine_prompt_title, LV_ALIGN_TOP_MID, 0, 72);
+
+    g_routine_prompt_detail = MakeText(card, "", ui_theme::TextSecondary(), TextSize::kBody, true);
+    lv_obj_set_width(g_routine_prompt_detail, 368);
+    lv_obj_set_style_text_align(g_routine_prompt_detail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(g_routine_prompt_detail, LV_LABEL_LONG_WRAP);
+    lv_obj_align(g_routine_prompt_detail, LV_ALIGN_TOP_MID, 0, 108);
+
+    /* 4 个大胶囊按钮（2×2），触控舒适清晰 */
+    lv_obj_t* b_done = MakePrimaryButton(card, 178, 44, "完成了", OnRoutinePromptDone, nullptr,
+                                         ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_done, 20, 174);
+    g_routine_prompt_done_lbl = lv_obj_get_child(b_done, 0);
+
+    g_routine_prompt_ack_btn = MakeGhostButton(card, 178, 44, "知道啦", OnRoutinePromptAck, nullptr,
+                                               ui_theme::kRadiusPill);
+    lv_obj_set_pos(g_routine_prompt_ack_btn, 210, 174);
+
+    lv_obj_t* b_snz = MakeGhostButton(card, 178, 44, "稍后提醒", OnRoutinePromptSnooze, nullptr,
+                                      ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_snz, 20, 228);
+
+    lv_obj_t* b_skip = MakeGhostButton(card, 178, 44, "今天跳过", OnRoutinePromptSkip, nullptr,
+                                       ui_theme::kRadiusPill);
+    lv_obj_set_pos(b_skip, 210, 228);
+
+    lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+}
+
+void SyncRoutineModal() {
+    auto& r = routine::RoutineApp::GetInstance();
+    if (!r.HasActivePrompt()) {
+        if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+            lv_obj_add_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    EnsureRoutinePromptModal();
+    if (g_routine_prompt_modal == nullptr || !lv_obj_is_valid(g_routine_prompt_modal)) {
+        return;
+    }
+    const auto p = r.CurrentPrompt();
+    SetLabelIfChanged(g_routine_prompt_title, p.title.c_str());
+    SetLabelIfChanged(g_routine_prompt_detail, p.detail.c_str());
+    SetLabelIfChanged(g_routine_prompt_done_lbl,
+                      p.kind == routine::TriggerKind::kWater ? "喝好了" : "完成了");
+    lv_obj_clear_flag(g_routine_prompt_modal, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_routine_prompt_modal);
+}
+
+void InstallRoutineHandler() {
+#ifdef ESP_PLATFORM
+    routine::RoutineApp::GetInstance().SetPromptHandler([](const routine::ActivePrompt& p) {
+        const std::string title = p.title;
+        const std::string detail = p.detail;
+        Application::GetInstance().Schedule([title, detail]() {
+            music::MusicApp::Get().DuckForAlert(8000);
+            if (auto* backlight = Board::GetInstance().GetBacklight(); backlight != nullptr) {
+                backlight->RestoreBrightness();
+            }
+            /* 离线也保证本地柔和提示音与弹窗；联网时同步唤醒小智温柔语音提醒 */
+            Application::GetInstance().Alert(title.c_str(), detail.c_str(), "neutral",
+                                             Lang::Sounds::OGG_POPUP);
+            if (WifiManager::GetInstance().IsConnected()) {
+                Application::GetInstance().PromptVoice("日常提醒到了", true);
+            }
+        });
+    });
+#endif
+}
+
 /* ================= 统一业务心跳（500ms） ================= */
 std::atomic<bool> g_theme_external_refresh{false};
 void TriggerThemeRebuild();
@@ -4234,6 +6521,11 @@ void AppTick(lv_timer_t*) {
         AlarmRender();
     }
 
+    routine::RoutineApp& routine_app = routine::RoutineApp::GetInstance();
+    if (s_tick_count % 2 == 0) {
+        routine_app.Tick();
+    }
+
     WeatherApp& weather = WeatherApp::GetInstance();
     weather.Tick();
     const UiManager& ui = UiManager::GetInstance();
@@ -4254,6 +6546,16 @@ void AppTick(lv_timer_t*) {
         RefreshHomeLiveState(s_cached_info);
     } else if (visible && page == "timer") {
         TimerRender();
+    } else if (visible && page == "ideabox") {
+        if (ideabox::IdeaBoxApp::GetInstance().Revision() != g_idea_seen_rev) {
+            IdeaBoxRender();
+        } else {
+            IdeaBoxSyncLiveAi(s_cached_info);
+        }
+    } else if (visible && page == "routine") {
+        if (routine_app.Revision() != g_routine_seen_rev) {
+            RoutineRender();
+        }
     } else if (visible && page == "hanzi" && g_hanzi_board != nullptr &&
                lv_obj_is_valid(g_hanzi_board)) {
         hanzi::Lesson& lesson = hanzi::Lesson::Get();
@@ -4280,6 +6582,7 @@ void AppTick(lv_timer_t*) {
     }
 
     SyncRingModal();
+    SyncRoutineModal();
 }
 
 void InstallAlarmHandler() {
@@ -4366,6 +6669,20 @@ void ResetAllWidgetPointersForTheme() {
     g_ring_primary_label = nullptr;
     g_ring_secondary_label = nullptr;
 
+    if (g_routine_prompt_modal != nullptr && lv_obj_is_valid(g_routine_prompt_modal)) {
+        lv_obj_delete(g_routine_prompt_modal);
+    }
+    g_routine_prompt_modal = nullptr;
+    g_routine_prompt_title = nullptr;
+    g_routine_prompt_detail = nullptr;
+    g_routine_prompt_done_lbl = nullptr;
+    g_routine_prompt_ack_btn = nullptr;
+
+    if (g_home_peek_timer != nullptr) {
+        lv_timer_delete(g_home_peek_timer);
+        g_home_peek_timer = nullptr;
+    }
+
     g_status_bar_count = 0;
     for (auto& s : g_status_bars) {
         s = StatusBarSlot{};
@@ -4389,6 +6706,10 @@ void ResetAllWidgetPointersForTheme() {
     g_home_badge_timer = nullptr;
     g_home_badge_alarm = nullptr;
     g_home_badge_music = nullptr;
+    g_home_badge_routine = nullptr;
+    g_home_pager = nullptr;
+    g_home_dot[0] = nullptr;
+    g_home_dot[1] = nullptr;
 
     g_ai_log = nullptr;
     g_ai_pill = nullptr;
@@ -4486,6 +6807,47 @@ void ResetAllWidgetPointersForTheme() {
     g_settings_vol_val = nullptr;
     g_wifi_confirm_modal = nullptr;
     g_theme_modal = nullptr;
+
+    if (g_idea_anim_timer != nullptr) {
+        lv_timer_pause(g_idea_anim_timer);
+    }
+    ResetIdeaStageRefs();
+    g_idea_stage_root = nullptr;
+    g_idea_filter_modal = nullptr;
+    g_idea_done_modal = nullptr;
+    g_idea_done_msg = nullptr;
+    g_idea_done_list = nullptr;
+    for (int i = 0; i < 5; ++i) {
+        g_idea_dur_btns[i] = nullptr;
+        g_idea_style_btns[i] = nullptr;
+    }
+    for (int i = 0; i < 3; ++i) {
+        g_idea_scene_btns[i] = nullptr;
+        g_idea_players_btns[i] = nullptr;
+    }
+    g_idea_seen_rev = 0xFFFFFFFFu;
+
+    for (int i = 0; i < 3; ++i) {
+        g_routine_tab_btns[i] = nullptr;
+    }
+    g_routine_content = nullptr;
+    g_routine_bottom_bar = nullptr;
+    g_routine_preset_modal = nullptr;
+    g_routine_edit_modal = nullptr;
+    g_routine_edit_title = nullptr;
+    g_routine_edit_name_lbl = nullptr;
+    g_routine_edit_h_lbl = nullptr;
+    g_routine_edit_m_lbl = nullptr;
+    g_routine_edit_rep_lbl = nullptr;
+    g_routine_edit_adv_lbl = nullptr;
+    g_routine_edit_int_lbl = nullptr;
+    g_routine_quiet_modal = nullptr;
+    g_routine_quiet_lbl = nullptr;
+    g_routine_school_modal = nullptr;
+    g_routine_school_name_lbl = nullptr;
+    g_routine_school_h_lbl = nullptr;
+    g_routine_school_m_lbl = nullptr;
+    g_routine_seen_rev = 0xFFFFFFFFu;
 }
 
 void AsyncRebuildForTheme(void*) {
@@ -4567,6 +6929,8 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
         CloseVolumeModal();
         CloseWifiConfirmModal();
         CloseThemeModal();
+        CloseIdeaModals();
+        CloseRoutineModals();
     });
 
     ui.RegisterPage(std::make_unique<LifecyclePage>(
@@ -4632,9 +6996,25 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
         }));
     ui.RegisterPage(std::make_unique<LifecyclePage>(
         "settings", "设置", CreateSettingsPage, []() { RefreshSettingsLive(); }, []() {}));
+    ui.RegisterPage(std::make_unique<LifecyclePage>(
+        "ideabox", "灵感盲盒", CreateIdeaBoxPage,
+        []() {
+            IdeaBoxRender();
+            UpdateIdeaAnimTimerState();
+        },
+        []() {
+            if (g_idea_anim_timer != nullptr) {
+                lv_timer_pause(g_idea_anim_timer);
+            }
+        }));
+    ui.RegisterPage(std::make_unique<LifecyclePage>(
+        "routine", "日常提醒", CreateRoutinePage, []() { RoutineRender(); }, []() {}));
 
     AlarmApp::GetInstance().Initialize();
     WeatherApp::GetInstance().Initialize();
+    hanzi::Lesson::Get().Initialize();
+    ideabox::IdeaBoxApp::GetInstance().Initialize();
+    routine::RoutineApp::GetInstance().Initialize();
 #ifdef ESP_PLATFORM
     WeatherApp::GetInstance().SetNetworkReadyChecker([]() {
         switch (Application::GetInstance().GetDeviceState()) {
@@ -4651,6 +7031,7 @@ void Initialize(lv_obj_t* root, const lv_font_t* font) {
 #endif
     InstallAlarmHandler();
     InstallTimerHandler();
+    InstallRoutineHandler();
 
 #ifdef ESP_PLATFORM
     Application::GetInstance().RegisterChatTextCallback(

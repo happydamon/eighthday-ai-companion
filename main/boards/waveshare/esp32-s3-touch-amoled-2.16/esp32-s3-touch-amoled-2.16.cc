@@ -15,6 +15,7 @@
 #include "mcp_server_adapter.h"
 #include "music_app.h"
 #include "power_save_timer.h"
+#include "routine_app.h"
 #include "timer_app.h"
 #include "ui_manager.h"
 
@@ -203,6 +204,9 @@ private:
             return true;
         }
         if (AlarmApp::GetInstance().IsRinging()) {
+            return true;
+        }
+        if (routine::RoutineApp::GetInstance().HasActivePrompt()) {
             return true;
         }
         const auto music_status = music::MusicApp::Get().status();

@@ -141,6 +141,8 @@ void RegisterAllTools(Registry& registry) {
     RegisterHanziTools(registry);
     RegisterMusicTools(registry);
     RegisterThemeTools(registry);
+    RegisterIdeaBoxTools(registry);
+    RegisterRoutineTools(registry);
 }
 
 void SleepMs(int ms) {

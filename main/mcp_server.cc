@@ -799,13 +799,12 @@ void McpServer::DoToolCall(McpRequestContext context, McpTool* tool, const cJSON
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     if (!started.load()) {
+                        /* 必须使用内部 DRAM 栈：异步 MCP 工具（如学写字、天气、提醒等）
+                         * 可能间接调用 NVS/SPI Flash API，ESP-IDF 在关闭 Flash/PSRAM 缓存时
+                         * 严禁任务栈位于 PSRAM（否则触发 esp_task_stack_is_sane_cache_disabled
+                         * 断言崩溃）。 */
                         bool ok =
-                            xTaskCreateWithCaps(TaskEntry, "mcp_async", 10240, this, 2, nullptr,
-                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
-                        if (!ok) {
-                            ok = xTaskCreate(TaskEntry, "mcp_async", 8192, this, 2, nullptr) ==
-                                 pdPASS;
-                        }
+                            xTaskCreate(TaskEntry, "mcp_async", 6144, this, 2, nullptr) == pdPASS;
                         if (!ok) {
                             return false;
                         }

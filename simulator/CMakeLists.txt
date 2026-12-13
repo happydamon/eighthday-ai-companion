@@ -58,6 +58,11 @@ add_executable(xiaozhi_sim
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/hanzi_app/hanzi_mcp.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/music_app/music_mcp.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ui_theme_mcp.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ideabox_app/ideabox_app.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ideabox_app/ideabox_art.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ideabox_app/ideabox_mcp.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/routine_app/routine_app.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/routine_app/routine_mcp.cc
   mcp/sim_mcp.cc
   # 模拟器 HAL：音频输出、麦克风采集、状态日志
   compat/esp_timer.cc
@@ -94,6 +99,8 @@ target_include_directories(xiaozhi_sim PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/weather_app
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/hanzi_app
   ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/music_app
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/ideabox_app
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main/apps/routine_app
   ${CMAKE_CURRENT_SOURCE_DIR}/../components/mp3dec
   ${CMAKE_CURRENT_SOURCE_DIR}/../managed_components/78__xiaozhi-fonts/include
 )

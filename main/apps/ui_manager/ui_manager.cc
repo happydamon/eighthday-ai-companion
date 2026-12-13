@@ -416,13 +416,10 @@ void UiManager::HandleGesture() {
     const std::string cur = CurrentPageId();
     if (dir == LV_DIR_RIGHT) {
         if (cur == kHomePageId) {
-            return; /* 首页右滑不再隐藏覆盖层进入无返回死胡同 */
+            return; /* 首页左右滑动交由首页双页分页容器自行处理 */
         }
         ESP_LOGI(kTag, "gesture: right -> back");
         Back();
-    } else if (dir == LV_DIR_LEFT && cur == kHomePageId) {
-        ESP_LOGI(kTag, "gesture: left on home -> ai");
-        ShowPage("ai");
     }
 }
 

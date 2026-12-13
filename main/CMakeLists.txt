@@ -61,10 +61,15 @@ set(SOURCES "audio/audio_codec.cc"
             "apps/mcp/mcp_server_adapter.cc"
             "apps/ui_theme.cc"
             "apps/ui_theme_mcp.cc"
+            "apps/ideabox_app/ideabox_app.cc"
+            "apps/ideabox_app/ideabox_art.cc"
+            "apps/ideabox_app/ideabox_mcp.cc"
+            "apps/routine_app/routine_app.cc"
+            "apps/routine_app/routine_mcp.cc"
             "apps/app_ui.cc"
             )
 
-set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg" "audio" "audio/demuxer" "protocols" "apps" "apps/ui_manager" "apps/mcp" "apps/timer_app" "apps/alarm_app" "apps/weather_app" "apps/hanzi_app" "apps/music_app")
+set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg" "audio" "audio/demuxer" "protocols" "apps" "apps/ui_manager" "apps/mcp" "apps/timer_app" "apps/alarm_app" "apps/weather_app" "apps/hanzi_app" "apps/music_app" "apps/ideabox_app" "apps/routine_app")
 
 # Add board common files
 list(APPEND SOURCES

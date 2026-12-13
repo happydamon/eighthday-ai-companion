@@ -4,6 +4,10 @@
 #include <string>
 
 #include <esp_log.h>
+#ifdef ESP_PLATFORM
+#include <esp_lvgl_port.h>
+#include <lvgl.h>
+#endif
 
 #include "hanzi_dict.h"
 #include "hanzi_lesson.h"
@@ -22,9 +26,26 @@ hanzi::Lesson& L() {
 
 void FocusHanziPage() {
     auto& ui = UiManager::GetInstance();
-    if (ui.IsInitialized() && ui.CurrentPageId() != "hanzi") {
-        ui.ShowPage("hanzi", true);
+    if (!ui.IsInitialized() || ui.CurrentPageId() == "hanzi") {
+        return;
     }
+#ifdef ESP_PLATFORM
+    /* 通过 lv_async_call 把首次建页（含 212×212 画布分配与定时器创建）投递到 LVGL 主任务，
+     * 避免在 mcp_async 后台工作线程栈上直接创建大量 LVGL 控件。 */
+    if (lvgl_port_lock(1000)) {
+        lv_async_call(
+            [](void*) {
+                auto& mgr = UiManager::GetInstance();
+                if (mgr.IsInitialized() && mgr.CurrentPageId() != "hanzi") {
+                    mgr.ShowPage("hanzi", true);
+                }
+            },
+            nullptr);
+        lvgl_port_unlock();
+    }
+#else
+    ui.ShowPage("hanzi", true);
+#endif
 }
 
 /* 串行 HTTPS 通道下在 mcp_async 后台任务中耐心等待笔顺与字典就绪（绝不阻塞主事件循环）。 */
@@ -212,13 +233,13 @@ void RegisterHanziTools(Registry& registry) {
              {StringParam("mode", true, 16)},
              [](const Args& args) -> Result {
                  auto& l = L();
-                 if (l.Current() == 0) {
-                     return Result::Error("当前还没有选字，请先告诉我你想学写哪个汉字。");
-                 }
                  hanzi::Mode mode = hanzi::Mode::kOrder;
                  const std::string text = args.Str("mode");
                  if (!ParseMode(text, mode)) {
                      return Result::Error("模式只能是 笔顺/描红/写字/字典。");
+                 }
+                 if (l.Current() == 0 && mode != hanzi::Mode::kWrite) {
+                     return Result::Error("当前还没有选字，请先告诉我你想学写哪个汉字。");
                  }
                  FocusHanziPage();
                  l.SetMode(mode);
@@ -226,6 +247,9 @@ void RegisterHanziTools(Registry& registry) {
                      return Result::Ok("已切换到描红模式，请从屏幕红点起笔跟着写第 1 笔。");
                  }
                  if (mode == hanzi::Mode::kWrite) {
+                     if (l.Current() == 0) {
+                         return Result::Ok("已打开自由写字画板，可以直接在米字格上随意写字。");
+                     }
                      return Result::Ok("已切换到自由写字模式，可以直接在米字格上随意练习写「" +
                                        hanzi::ToUtf8(l.Current()) + "」。");
                  }
