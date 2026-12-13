@@ -136,6 +136,9 @@ public:
      * listen_after_reply=true 时，播报完成后自动进入聆听等待用户回复（如「要不要关闭计时器」）；
      * listen_after_reply=false 时，播报完成后自动回 Idle（如「剩余 10% 预警」）。 */
     bool PromptVoice(const std::string& text, bool listen_after_reply = false);
+    /* 立即中止当前播报/聆听并关闭语音通道，恢复待命（用于退出灵感盲盒等页面时干净断开语音交互）。
+     */
+    void EndVoiceSession();
     void SetAecMode(AecMode mode);
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);

@@ -13,6 +13,9 @@
 #include "music_app.h"
 #include "ui_manager.h"
 #ifdef ESP_PLATFORM
+#include <esp_lvgl_port.h>
+#include <lvgl.h>
+
 #include "application.h"
 #include "board.h"
 #include "display.h"
@@ -29,12 +32,27 @@ music::MusicApp& M() {
     return app;
 }
 
-/* 语音点歌时自动切到音乐页（force=true 防止被触摸防抖拦截） */
+/* 语音点歌时通过 lv_async_call 安全切到音乐页，避免在非 LVGL 线程直接建页 */
 void FocusMusicPage() {
     auto& ui = UiManager::GetInstance();
-    if (ui.IsInitialized() && ui.CurrentPageId() != "music") {
-        ui.ShowPage("music", true);
+    if (!ui.IsInitialized() || ui.CurrentPageId() == "music") {
+        return;
     }
+#ifdef ESP_PLATFORM
+    if (lvgl_port_lock(1000)) {
+        lv_async_call(
+            [](void*) {
+                auto& mgr = UiManager::GetInstance();
+                if (mgr.IsInitialized() && mgr.CurrentPageId() != "music") {
+                    mgr.ShowPage("music", true);
+                }
+            },
+            nullptr);
+        lvgl_port_unlock();
+    }
+#else
+    ui.ShowPage("music", true);
+#endif
 }
 
 std::string ListText(const std::vector<music::Track>& tracks, int limit) {

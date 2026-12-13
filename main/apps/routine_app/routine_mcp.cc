@@ -2,13 +2,41 @@
 #include <cstdio>
 #include <string>
 
+#ifdef ESP_PLATFORM
+#include <esp_lvgl_port.h>
+#include <lvgl.h>
+#endif
+
 #include "mcp_tools.h"
 #include "routine_app.h"
+#include "ui_manager.h"
 
 namespace mcp {
 namespace {
 
 routine::RoutineApp& R() { return routine::RoutineApp::GetInstance(); }
+
+void FocusRoutinePage() {
+    auto& ui = UiManager::GetInstance();
+    if (!ui.IsInitialized() || ui.CurrentPageId() == "routine") {
+        return;
+    }
+#ifdef ESP_PLATFORM
+    if (lvgl_port_lock(1000)) {
+        lv_async_call(
+            [](void*) {
+                auto& mgr = UiManager::GetInstance();
+                if (mgr.IsInitialized() && mgr.CurrentPageId() != "routine") {
+                    mgr.ShowPage("routine", true);
+                }
+            },
+            nullptr);
+        lvgl_port_unlock();
+    }
+#else
+    ui.ShowPage("routine", true);
+#endif
+}
 
 bool ParseClock(const std::string& text, int& hour, int& minute) {
     if (text.empty()) {
@@ -89,13 +117,15 @@ void RegisterRoutineTools(Registry& registry) {
         "不明确，不要猜，请先反问用户确认后再调用；"
         "2）收到「日常提醒到了」事件时，立刻调用 action=status "
         "获取当前提醒详情，用温柔不催促的语气提醒孩子；"
-        "3）action：add（创建提醒，需 name 和 24小时制 time，repeat 可选 "
+        "3）收到「查看日常提醒」调用 action=list 简短温柔播报今日提醒与进度并问是否需要添加或打卡；"
+        "收到「查看上学准备」调用 action=school 温柔播报当前上学准备步骤；"
+        "收到「查看喝水提醒」调用 action=water 播报喝水提醒状态并温柔提醒喝水；"
+        "4）action：add（创建提醒，需 name 和 24小时制 time，repeat 可选 "
         "daily/weekday/weekend/once/周几，advance_min 可选）、"
-        "update（修改已有提醒的时间/重复规则）、remove（取消删除提醒，用 "
-        "name）、list（查询已有日常提醒/上学准备/喝水记录）、"
-        "status（查询当前正在触发的提醒）、respond（回应当前提醒：note 填 ack/snooze/done/skip）、"
-        "water（设置喝水间隔 interval_min 或 note=drank "
-        "记录「喝好了」）、school（查询上学准备今日进度）。",
+        "update（修改已有提醒）、remove（取消删除提醒，用 name）、list（查询全部日常提醒与进度）、"
+        "status（查询正在触发的提醒）、respond（回应提醒：note 填 ack/snooze/done/skip）、"
+        "water（设置喝水间隔 interval_min 或 note=drank 记录「喝好了」）、"
+        "school（查询或推进上学准备步骤：note 可选 done/skip/snooze 推进当前步骤）。",
         {StringParam("action", true, 16), StringParam("name", false, 36, ""),
          StringParam("time", false, 16, ""), StringParam("repeat", false, 24, ""),
          IntParam("advance_min", 0, 30, false, 0), IntParam("interval_min", 0, 240, false, 0),
@@ -160,6 +190,7 @@ void RegisterRoutineTools(Registry& registry) {
                 if (id == 0) {
                     return Result::Error("创建失败：日常提醒数量已达上限（12 条）或参数无效。");
                 }
+                FocusRoutinePage();
                 return Result::Ok("已真实保存日常提醒：「" + name + "」，时间 " +
                                   FormatTime(hour, minute) + "，重复：" +
                                   routine::RoutineApp::RepeatText(mask) + "。");
@@ -228,10 +259,41 @@ void RegisterRoutineTools(Registry& registry) {
             }
 
             if (action == "school" || action == "上学准备") {
+                const std::string n = args.Str("note");
+                const int active_idx = R().ActiveSchoolStepIndex();
+                if (!n.empty() && active_idx >= 0) {
+                    const auto before = R().GetSchoolPlan();
+                    const std::string step_name =
+                        (active_idx < static_cast<int>(before.steps.size()))
+                            ? before.steps[active_idx].name
+                            : "";
+                    if (n == "done" || n == "完成了" || n == "完成") {
+                        R().MarkSchoolStep(active_idx, routine::StepState::kDone);
+                        const int next_idx = R().ActiveSchoolStepIndex();
+                        const auto after = R().GetSchoolPlan();
+                        if (next_idx >= 0 && next_idx < static_cast<int>(after.steps.size())) {
+                            return Result::Ok("太棒啦！「" + step_name + "」已完成！下一步是 " +
+                                              FormatTime(after.steps[next_idx].hour,
+                                                         after.steps[next_idx].minute) +
+                                              " 的「" + after.steps[next_idx].name + "」。");
+                        }
+                        return Result::Ok("哇塞！今天的上学准备全部完成啦，真棒！");
+                    }
+                    if (n == "skip" || n == "跳过") {
+                        R().MarkSchoolStep(active_idx, routine::StepState::kSkipped);
+                        return Result::Ok("好的，今天先跳过「" + step_name + "」。");
+                    }
+                    if (n == "snooze" || n == "稍后" || n == "稍后提醒") {
+                        R().SnoozeSchoolStep(active_idx, 5);
+                        return Result::Ok("好的，5 分钟后再温柔提醒你「" + step_name + "」。");
+                    }
+                }
                 const auto sp = R().GetSchoolPlan();
                 std::string text = "上学准备流程（" +
                                    routine::RoutineApp::RepeatText(sp.weekday_mask) +
-                                   (sp.auto_pause_weekend ? "，周末自动暂停" : "") + "）：";
+                                   (sp.auto_pause_weekend ? "，周末自动暂停" : "") + "，已完成 " +
+                                   std::to_string(R().SchoolDoneCount()) + "/" +
+                                   std::to_string(sp.steps.size()) + " 步）：";
                 for (size_t i = 0; i < sp.steps.size(); ++i) {
                     const auto& st = sp.steps[i];
                     const char* s_txt =
@@ -241,6 +303,12 @@ void RegisterRoutineTools(Registry& registry) {
                                                                               : "待完成");
                     text += "\n" + std::to_string(i + 1) + ". " + FormatTime(st.hour, st.minute) +
                             " " + st.name + " [" + s_txt + "]";
+                }
+                if (active_idx >= 0 && active_idx < static_cast<int>(sp.steps.size())) {
+                    text += "\n当前进行到第 " + std::to_string(active_idx + 1) + " 步「" +
+                            sp.steps[active_idx].name +
+                            "」。请用温柔简短的话告诉孩子当前步骤，做好了可以说「完成了」「稍后提醒"
+                            "」或「跳过」。";
                 }
                 return Result::Ok(text);
             }

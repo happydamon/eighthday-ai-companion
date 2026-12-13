@@ -38,6 +38,13 @@ enum class Style : int {
     kHandsOn = 4, /* 动手 */
 };
 
+enum class Stage : int {
+    kRecommend = 0, /* 推荐首页 */
+    kChallenge = 1, /* 分步挑战中 */
+    kPlay = 2,      /* 小智陪我玩 */
+    kCelebrate = 3, /* 挑战完成庆祝 */
+};
+
 struct Filter {
     int duration_min = 0; /* 0=不限, 5/10/15/30 */
     Scene scene = Scene::kAny;
@@ -95,7 +102,10 @@ public:
     Filter GetFilter() const;
     void ResetFilter();
 
-    /* 分步挑战进度（0-based） */
+    /* 阶段与分步挑战进度（0-based，与屏幕和语音 MCP 共享同一份状态） */
+    Stage CurrentStage() const;
+    void SetStage(Stage stage);
+    void EnterPlay();
     void StartChallenge();
     bool InChallenge() const;
     int ChallengeStep() const;
@@ -105,6 +115,7 @@ public:
 
     /* 标记当前活动完成并持久化，返回温和鼓励语（无排名、无惩罚） */
     std::string MarkCurrentCompleted();
+    std::string LastPraise() const;
     Stats GetStats() const;
     /* 依据活动 ID 返回对应的离线 3D 绘本插图索引（0~11） */
     static int ArtIdForActivity(int activity_id);
@@ -130,8 +141,10 @@ private:
     bool initialized_ = false;
     Filter filter_{};
     int current_id_ = 0;
+    Stage stage_ = Stage::kRecommend;
     bool in_challenge_ = false;
     int challenge_step_ = 0;
+    std::string last_praise_;
     std::vector<int> recent_ids_;
     uint32_t rng_state_ = 0x13579BDFu;
     int total_completed_ = 0;

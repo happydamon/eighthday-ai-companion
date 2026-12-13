@@ -859,6 +859,7 @@ const Activity& IdeaBoxApp::PickLocked(bool* fell_back_to_all) {
     }
 
     current_id_ = kLibrary[chosen_idx].id;
+    stage_ = Stage::kRecommend;
     in_challenge_ = false;
     challenge_step_ = 0;
 
@@ -908,8 +909,33 @@ void IdeaBoxApp::ResetFilter() {
     PickLocked(nullptr);
 }
 
+Stage IdeaBoxApp::CurrentStage() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stage_;
+}
+
+void IdeaBoxApp::SetStage(Stage stage) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stage_ != stage) {
+        stage_ = stage;
+        in_challenge_ = (stage == Stage::kChallenge);
+        if (stage != Stage::kChallenge) {
+            challenge_step_ = 0;
+        }
+        ++revision_;
+    }
+}
+
+void IdeaBoxApp::EnterPlay() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stage_ = Stage::kPlay;
+    in_challenge_ = false;
+    ++revision_;
+}
+
 void IdeaBoxApp::StartChallenge() {
     std::lock_guard<std::mutex> lock(mutex_);
+    stage_ = Stage::kChallenge;
     in_challenge_ = true;
     challenge_step_ = 0;
     ++revision_;
@@ -930,6 +956,8 @@ void IdeaBoxApp::NextStep() {
     const Activity* a = FindById(current_id_);
     const int max_step = (a != nullptr && a->step_count > 0) ? (a->step_count - 1) : 0;
     if (challenge_step_ < max_step) {
+        stage_ = Stage::kChallenge;
+        in_challenge_ = true;
         ++challenge_step_;
         ++revision_;
     }
@@ -938,6 +966,8 @@ void IdeaBoxApp::NextStep() {
 void IdeaBoxApp::PrevStep() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (challenge_step_ > 0) {
+        stage_ = Stage::kChallenge;
+        in_challenge_ = true;
         --challenge_step_;
         ++revision_;
     }
@@ -945,7 +975,8 @@ void IdeaBoxApp::PrevStep() {
 
 void IdeaBoxApp::ExitChallenge() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (in_challenge_) {
+    if (in_challenge_ || stage_ != Stage::kRecommend) {
+        stage_ = Stage::kRecommend;
         in_challenge_ = false;
         challenge_step_ = 0;
         ++revision_;
@@ -962,6 +993,7 @@ std::string IdeaBoxApp::MarkCurrentCompleted() {
     }
     ++total_completed_;
     ++today_completed_;
+    stage_ = Stage::kCelebrate;
     in_challenge_ = false;
     challenge_step_ = 0;
 
@@ -977,10 +1009,16 @@ std::string IdeaBoxApp::MarkCurrentCompleted() {
         }
     }
     SaveLocked();
+    const size_t n = sizeof(kEncouragements) / sizeof(kEncouragements[0]);
+    last_praise_ = kEncouragements[static_cast<size_t>(total_completed_) % n];
     ++revision_;
 
-    const size_t n = sizeof(kEncouragements) / sizeof(kEncouragements[0]);
-    return kEncouragements[static_cast<size_t>(total_completed_) % n];
+    return last_praise_;
+}
+
+std::string IdeaBoxApp::LastPraise() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_praise_;
 }
 
 Stats IdeaBoxApp::GetStats() const {

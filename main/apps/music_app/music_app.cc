@@ -1387,12 +1387,24 @@ void MusicApp::PlayStream(const Request& request) {
     std::vector<int16_t> pcm(static_cast<size_t>(Mp3Decoder::kMaxSamplesPerFrame) * 2);
 
     bool sink_open = false;
+    int sink_rate = 0;
+    int sink_channels = 0;
+    bool id3_checked = false;
+    size_t id3_skip_remaining = 0;
+    size_t id3_total_bytes = 0;
+    uint64_t decoded_samples_total = 0;
+    uint64_t audio_bytes_consumed = 0;
+    uint32_t decoded_frames_total = 0;
     bool eof = false;
     bool read_failed = false;
     bool announced_playing = false;
     uint32_t perf_frames = 0;
     long long perf_dec_ms = 0;
     long long perf_write_ms = 0;
+    /* minimp3 流式解码每次需要前瞻至少 2~3 帧（最大单帧约 1440B）才能稳定校验帧同步；
+     * 若在非 EOF 时把 <4KB 的尾数据喂给 mp3dec_decode_frame，minimp3 会判定无下一帧同步并
+     * 丢弃 1~2 帧同时清空 MDCT 状态，导致歌曲丢失 30%~45% 帧而播放变快、提前结束！ */
+    constexpr size_t kMinDecodeBytes = 4096;
 
     for (;;) {
         if (!WaitIfPausedOrVoiceBusy()) {
@@ -1423,31 +1435,59 @@ void MusicApp::PlayStream(const Request& request) {
                 pipe_cv_.notify_all();
             } else if (pipe_eof_) {
                 eof = true;
-                break;
             } else if (pipe_error_) {
                 read_failed = true;
                 break;
             }
         }
 
-        if (got == 0) {
+        if (got > 0) {
+            if (pending_pos > 0 && (pending_pos >= static_cast<size_t>(kReadChunkBytes) ||
+                                    pending_pos == pending.size())) {
+                pending.erase(pending.begin(), pending.begin() + static_cast<long>(pending_pos));
+                pending_pos = 0;
+            }
+            pending.insert(pending.end(), chunk.begin(), chunk.begin() + static_cast<long>(got));
+            if (pending.size() - pending_pos > kMaxPendingBytes) {
+                FailOrNext(ErrorCode::kDecode, "音频数据无法解码（可能不是 MP3 流）");
+                cancelled = true;
+                break;
+            }
+        } else if (!eof) {
             continue;
         }
 
-        if (pending_pos > 0 && (pending_pos >= static_cast<size_t>(kReadChunkBytes) ||
-                                pending_pos == pending.size())) {
-            pending.erase(pending.begin(), pending.begin() + static_cast<long>(pending_pos));
-            pending_pos = 0;
+        /* 跳过文件开头 ID3v2 元数据/封面图，防止 minimp3 在图片字节里误同步出错误采样率。 */
+        if (!id3_checked && (pending.size() - pending_pos) >= 10) {
+            id3_checked = true;
+            const uint8_t* p = pending.data() + pending_pos;
+            if (p[0] == 'I' && p[1] == 'D' && p[2] == '3' && p[3] < 0xFF && p[4] < 0xFF &&
+                (p[6] & 0x80) == 0 && (p[7] & 0x80) == 0 && (p[8] & 0x80) == 0 &&
+                (p[9] & 0x80) == 0) {
+                const size_t tag_size =
+                    (static_cast<size_t>(p[6]) << 21) | (static_cast<size_t>(p[7]) << 14) |
+                    (static_cast<size_t>(p[8]) << 7) | static_cast<size_t>(p[9]);
+                const size_t footer = (p[5] & 0x10) ? 10 : 0;
+                id3_skip_remaining = 10 + tag_size + footer;
+                id3_total_bytes = id3_skip_remaining;
+                ESP_LOGI(kTag, "跳过 ID3v2 头 %u 字节", static_cast<unsigned>(id3_skip_remaining));
+            }
         }
-        pending.insert(pending.end(), chunk.begin(), chunk.begin() + static_cast<long>(got));
-        if (pending.size() - pending_pos > kMaxPendingBytes) {
-            FailOrNext(ErrorCode::kDecode, "音频数据无法解码（可能不是 MP3 流）");
-            cancelled = true;
-            break;
+        if (id3_skip_remaining > 0) {
+            const size_t avail = pending.size() - pending_pos;
+            const size_t skip = std::min(avail, id3_skip_remaining);
+            pending_pos += skip;
+            id3_skip_remaining -= skip;
+            if (id3_skip_remaining > 0) {
+                if (eof) {
+                    break;
+                }
+                continue;
+            }
         }
 
         bool frame_failed = false;
-        while (pending.size() - pending_pos >= 4) {
+        while (pending.size() - pending_pos >= (eof ? 4 : kMinDecodeBytes)) {
             if (!WaitIfPausedOrVoiceBusy()) {
                 break;
             }
@@ -1467,7 +1507,8 @@ void MusicApp::PlayStream(const Request& request) {
                 continue; /* 跳过的坏帧/ID3 */
             }
 
-            if (!sink_open) {
+            if (!sink_open || decoder.sample_rate() != sink_rate ||
+                decoder.channels() != sink_channels) {
                 if (!backend.sink->Open(decoder.sample_rate(), decoder.channels())) {
                     FailOrNext(ErrorCode::kBackend,
                                std::string("音频输出打开失败（") + backend.sink->Name() + "）");
@@ -1476,7 +1517,13 @@ void MusicApp::PlayStream(const Request& request) {
                     break;
                 }
                 sink_open = true;
+                sink_rate = decoder.sample_rate();
+                sink_channels = decoder.channels();
             }
+
+            audio_bytes_consumed += consumed;
+            decoded_samples_total += static_cast<uint64_t>(samples);
+            ++decoded_frames_total;
 
             const int channels = decoder.channels();
             const int total = samples * channels;
@@ -1521,24 +1568,35 @@ void MusicApp::PlayStream(const Request& request) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (decoder.sample_rate() > 0) {
-                    position_ms_ += samples * 1000 / decoder.sample_rate();
+                    position_ms_ = static_cast<int>((decoded_samples_total * 1000ULL) /
+                                                    static_cast<uint64_t>(decoder.sample_rate()));
                 }
                 if (duration_ms_ <= 0 && current_index_ >= 0 &&
                     static_cast<size_t>(current_index_) < tracks_.size() &&
                     tracks_[static_cast<size_t>(current_index_)].duration_s > 0) {
                     duration_ms_ = tracks_[static_cast<size_t>(current_index_)].duration_s * 1000;
                 }
-                if (duration_ms_ <= 0 && stream_content_length > 0 && decoder.bitrate_kbps() > 0) {
-                    const uint64_t est_ms = (static_cast<uint64_t>(stream_content_length) * 8ULL) /
-                                            static_cast<uint64_t>(decoder.bitrate_kbps());
+                const size_t audio_content_len = stream_content_length > id3_total_bytes
+                                                     ? (stream_content_length - id3_total_bytes)
+                                                     : 0;
+                if (audio_content_len > 0 &&
+                    (duration_ms_ <= 0 ||
+                     (decoded_frames_total == 40 && current_index_ >= 0 &&
+                      static_cast<size_t>(current_index_) < tracks_.size() &&
+                      tracks_[static_cast<size_t>(current_index_)].duration_s <= 0))) {
+                    uint64_t est_ms = 0;
+                    if (decoded_frames_total >= 20 && audio_bytes_consumed > 0 &&
+                        position_ms_ > 0) {
+                        /* 用累计平均码率估算总时长，兼容 VBR MP3 */
+                        est_ms = (static_cast<uint64_t>(audio_content_len) *
+                                  static_cast<uint64_t>(position_ms_)) /
+                                 audio_bytes_consumed;
+                    } else if (decoder.bitrate_kbps() > 0) {
+                        est_ms = (static_cast<uint64_t>(audio_content_len) * 8ULL) /
+                                 static_cast<uint64_t>(decoder.bitrate_kbps());
+                    }
                     if (est_ms >= 5000ULL && est_ms <= 7200000ULL) {
                         duration_ms_ = static_cast<int>(est_ms);
-                        if (current_index_ >= 0 &&
-                            static_cast<size_t>(current_index_) < tracks_.size() &&
-                            tracks_[static_cast<size_t>(current_index_)].duration_s <= 0) {
-                            tracks_[static_cast<size_t>(current_index_)].duration_s =
-                                duration_ms_ / 1000;
-                        }
                     }
                 }
                 ++revision_;
@@ -1558,7 +1616,7 @@ void MusicApp::PlayStream(const Request& request) {
                 EmitSettleNotice(playing_notice);
             }
         }
-        if (cancelled) {
+        if (cancelled || eof) {
             break;
         }
     }

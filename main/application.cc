@@ -1147,6 +1147,29 @@ bool Application::PromptVoice(const std::string& text, bool listen_after_reply) 
     return true;
 }
 
+void Application::EndVoiceSession() {
+    Schedule([this]() {
+        const DeviceState state = GetDeviceState();
+        if (state == kDeviceStateSpeaking) {
+            AbortSpeaking(kAbortReasonNone);
+            while (audio_service_.PopPacketFromSendQueue()) {
+            }
+        } else if (state == kDeviceStateListening) {
+            audio_service_.EnableVoiceProcessing(false);
+            while (audio_service_.PopPacketFromSendQueue()) {
+            }
+        }
+        if (protocol_ != nullptr && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+        if (state == kDeviceStateConnecting || state == kDeviceStateSpeaking ||
+            state == kDeviceStateListening) {
+            SetDeviceState(kDeviceStateIdle);
+        }
+        ESP_LOGI(TAG, "EndVoiceSession: voice interaction disconnected cleanly");
+    });
+}
+
 void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
 
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
