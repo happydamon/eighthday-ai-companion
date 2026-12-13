@@ -692,27 +692,35 @@ lv_obj_t* CreateStatusBar(lv_obj_t* parent, bool show_theme_dot = false) {
     lv_obj_align(clock, LV_ALIGN_LEFT_MID, clock_x, 0);
 
     lv_obj_t* dot = MakeDot(bar, ui_theme::Accent(), 7);
-    lv_obj_align(dot, LV_ALIGN_LEFT_MID, clock_x + 56, 0);
+    lv_obj_align(dot, LV_ALIGN_LEFT_MID, clock_x + 60, 0);
 
     lv_obj_t* st = MakeText(bar, "待命", sb_fg, TextSize::kSmall, false);
-    lv_obj_align(st, LV_ALIGN_LEFT_MID, clock_x + 68, 0);
+    lv_obj_align(st, LV_ALIGN_LEFT_MID, clock_x + 73, 0);
 
-    lv_obj_t* wifi = MakeIcon20(bar, MATERIAL_SYMBOLS_WIFI, sb_fg);
-    lv_obj_align(wifi, LV_ALIGN_RIGHT_MID, -112, 0);
+    /* 右侧状态组（Wi-Fi + 电池图标 + 电量百分比）：使用 Flex 横排右对齐到安全区内，
+     * 自动适配 20px 实机字体与 100% 四字符宽度，彻底杜绝图标与电量数字重叠。 */
+    lv_obj_t* right_grp = MakeRect(bar, LV_SIZE_CONTENT, ui_theme::kStatusBarH, ui_theme::BgTop(),
+                                   0, LV_OPA_TRANSP);
+    lv_obj_set_flex_flow(right_grp, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(right_grp, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(right_grp, 8, 0);
+    lv_obj_align(right_grp, LV_ALIGN_RIGHT_MID, -ui_theme::kCornerSafeX, 0);
 
-    /* 电池图标 + 电量百分比，全部在 x <= 432 内 */
-    lv_obj_t* bat = MakeRect(bar, 24, 12, ui_theme::BgCard(), 3, LV_OPA_TRANSP);
+    lv_obj_t* wifi = MakeIcon20(right_grp, MATERIAL_SYMBOLS_WIFI, sb_fg);
+
+    lv_obj_t* bat_wrap = MakeRect(right_grp, 26, 14, ui_theme::BgCard(), 0, LV_OPA_TRANSP);
+    lv_obj_t* bat = MakeRect(bat_wrap, 24, 12, ui_theme::BgCard(), 3, LV_OPA_TRANSP);
     lv_obj_set_style_border_width(bat, 1, 0);
     lv_obj_set_style_border_color(bat, sb_fg, 0);
     lv_obj_set_style_border_opa(bat, LV_OPA_COVER, 0);
-    lv_obj_align(bat, LV_ALIGN_RIGHT_MID, -82, 0);
+    lv_obj_align(bat, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_t* fill = MakeRect(bat, 18, 6, ui_theme::AccentForest(), 1);
     lv_obj_align(fill, LV_ALIGN_LEFT_MID, 2, 0);
-    lv_obj_t* nub = MakeRect(bar, 2, 5, sb_fg, 1);
-    lv_obj_align_to(nub, bat, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+    lv_obj_t* nub = MakeRect(bat_wrap, 2, 5, sb_fg, 1);
+    lv_obj_align(nub, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    lv_obj_t* bat_pct = MakeText(bar, "", sb_fg, TextSize::kSmall, false);
-    lv_obj_align(bat_pct, LV_ALIGN_RIGHT_MID, -ui_theme::kCornerSafeX, 0);
+    lv_obj_t* bat_pct = MakeText(right_grp, "", sb_fg, TextSize::kSmall, false);
+    lv_obj_set_style_pad_left(bat_pct, 2, 0);
 
     StatusBarSlot slot{clock, dot, st, wifi, fill, bat_pct};
     bool stored = false;
@@ -764,7 +772,12 @@ void RefreshStatusBars(const LiveDeviceInfo& info) {
             lv_obj_set_style_bg_color(s.bat_fill, bat_col, 0);
         }
         if (s.bat_pct != nullptr && lv_obj_is_valid(s.bat_pct)) {
-            SetLabelIfChanged(s.bat_pct, pct_buf);
+            if (info.has_battery) {
+                lv_obj_clear_flag(s.bat_pct, LV_OBJ_FLAG_HIDDEN);
+                SetLabelIfChanged(s.bat_pct, pct_buf);
+            } else {
+                lv_obj_add_flag(s.bat_pct, LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
 }
