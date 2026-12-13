@@ -7,10 +7,10 @@
 **星期八 EighthDay** 基于开源项目 [小智（XiaoZhi）ESP32](https://github.com/78/xiaozhi-esp32) 二次开发，保留了原有的 AI 语音对话，面向书桌日常和儿童学习做了全套 480×480 触摸界面。
 
 <p align="center">
-  <img src="docs/images/home.png" width="210" alt="星期八首页" />
-  <img src="docs/images/inspiration.png" width="210" alt="灵感盲盒" />
-  <img src="docs/images/handwriting.png" width="210" alt="学写字" />
-  <img src="docs/images/reminders-school.png" width="210" alt="日常提醒" />
+  <img src="docs/images/home.png" width="180" alt="星期八首页" />
+  <img src="docs/images/inspiration.png" width="180" alt="灵感盲盒" />
+  <img src="docs/images/handwriting.png" width="180" alt="学写字" />
+  <img src="docs/images/reminders-school.png" width="180" alt="日常提醒" />
 </p>
 
 - **适用开发板**：微雪 `Waveshare ESP32-S3-Touch-AMOLED-2.16`（480×480 触摸屏）
@@ -33,10 +33,10 @@
 打开就抽一个儿童友好活动，配 3D 绘本插图，没有大段文字。内置 28 个画画、手工、猜谜、记忆、运动与亲子玩法（13 张本地插图），点「开始挑战」一屏一步带着做，点「陪我玩」让小智语音连续互动。抽卡、筛选和分步挑战**可离线玩**，语音讲解与陪玩需联网。
 
 <p align="center">
-  <img src="docs/images/inspiration.png" width="210" alt="灵感盲盒" />
-  <img src="docs/images/inspiration-challenge.png" width="210" alt="分步挑战" />
-  <img src="docs/images/inspiration-play.png" width="210" alt="小智陪我玩" />
-  <img src="docs/images/inspiration-celebrate.png" width="210" alt="完成庆祝" />
+  <img src="docs/images/inspiration.png" width="180" alt="灵感盲盒" />
+  <img src="docs/images/inspiration-challenge.png" width="180" alt="分步挑战" />
+  <img src="docs/images/inspiration-play.png" width="180" alt="小智陪我玩" />
+  <img src="docs/images/inspiration-celebrate.png" width="180" alt="完成庆祝" />
 </p>
 
 ### 计时器
