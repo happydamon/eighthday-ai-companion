@@ -1,18 +1,23 @@
 #ifndef _AUDIO_CODEC_H
 #define _AUDIO_CODEC_H
 
-#include <freertos/FreeRTOS.h>
-#include <freertos/event_groups.h>
 #include <driver/i2s_std.h>
 #include <esp_idf_version.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/event_groups.h>
 
-#include <vector>
-#include <string>
 #include <functional>
+#include <string>
+#include <vector>
 
 #include "board.h"
 
+#if CONFIG_SPIRAM
+// 24kHz 输出下 6*240 仅 60ms（刚好 1 帧 Opus），扩到 10*240=100ms 减少 I2S DMA 欠载卡顿。
+#define AUDIO_CODEC_DMA_DESC_NUM 10
+#else
 #define AUDIO_CODEC_DMA_DESC_NUM 6
+#endif
 #define AUDIO_CODEC_DMA_FRAME_NUM 240
 
 // ESP-IDF 6 removed i2s_port_t and changed i2s_chan_config_t::id to an integer.
@@ -28,7 +33,7 @@ class AudioCodec {
 public:
     AudioCodec();
     virtual ~AudioCodec();
-    
+
     virtual void SetOutputVolume(int volume);
     virtual void SetInputGain(float gain);
     virtual void EnableInput(bool enable);
@@ -68,4 +73,4 @@ protected:
     virtual int Write(const int16_t* data, int samples) = 0;
 };
 
-#endif // _AUDIO_CODEC_H
+#endif  // _AUDIO_CODEC_H

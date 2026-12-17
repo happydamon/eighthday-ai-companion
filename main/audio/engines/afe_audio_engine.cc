@@ -145,6 +145,12 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->wakenet_init = wake_detector_ == WakeDetector::kWakeNet;
     afe_config->wakenet_mode = DET_MODE_95;
     afe_config->afe_ringbuf_size = 80;
+    // 将 AFE 内部任务与 ProcessingTask 统一设在 priority 4（低于 opus_codec=6 与 audio_output=7，
+    // 高于 music_play=2 与 LVGL=1），保证语音播报绝不被 AEC/WakeNet 抢占卡顿，同时保持唤醒灵敏。
+    afe_config->afe_perferred_priority = 4;
+#if CONFIG_SOC_CPU_CORES_NUM > 1
+    afe_config->afe_perferred_core = 1;
+#endif
     afe_config->wakenet_model_name = nullptr;
     afe_config->wakenet_model_name_2 = nullptr;
     if (wake_detector_ == WakeDetector::kWakeNet && models_ != nullptr) {
@@ -235,7 +241,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             engine->ProcessingTask();
             vTaskDelete(nullptr);
         },
-        "audio_afe", kProcessingTaskStackSize, this, 5, processing_task_stack_,
+        "audio_afe", kProcessingTaskStackSize, this, 4, processing_task_stack_,
         processing_task_buffer_);
     if (processing_task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",

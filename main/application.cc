@@ -820,6 +820,11 @@ void Application::InitializeProtocol() {
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
                     aborted_ = false;
+                    // 在切入 Speaking 之前先复位解码器，避免先到达的 TTS 首包被
+                    // HandleStateChangedEvent 里的延迟 ResetDecoder 误清空导致起音卡顿/吞字。
+                    if (GetDeviceState() != kDeviceStateSpeaking) {
+                        audio_service_.ResetDecoder();
+                    }
                     const bool ok = SetDeviceState(kDeviceStateSpeaking);
                     ESP_LOGI(TAG, "TTS start -> speaking (ok=%d, state=%d)", ok,
                              static_cast<int>(GetDeviceState()));
@@ -1468,7 +1473,6 @@ void Application::HandleStateChangedEvent() {
                 // Only AFE wake word can be detected in speaking mode
                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             }
-            audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);

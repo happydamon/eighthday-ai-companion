@@ -167,28 +167,49 @@ void AudioService::Start() {
     };
 
 #if CONFIG_USE_AUDIO_PROCESSOR
+#if CONFIG_SOC_CPU_CORES_NUM > 1
+    // 双核分工：Core 0 承接 Wi-Fi/LWIP/主循环/I2S 采集；Core 1 承接实时解码(prio 6)与
+    // I2S 输出(prio 7)，高于 AFE(prio 4) 与 LVGL(prio 1)，避免播报语音被抢占卡顿。
     if (xTaskCreatePinnedToCore(input_task, "audio_input", 2048 * 3, this, 8,
                                 &audio_input_task_handle_, 0) == pdPASS) {
         ++started;
     }
-    if (xTaskCreate(output_task, "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_) ==
+    if (xTaskCreatePinnedToCore(output_task, "audio_output", 2048 * 2, this, 7,
+                                &audio_output_task_handle_, 1) == pdPASS) {
+        ++started;
+    }
+    if (xTaskCreatePinnedToCore(codec_task, "opus_codec", 2048 * 12, this, 6,
+                                &opus_codec_task_handle_, 1) == pdPASS) {
+        ++started;
+    }
+#else
+    if (xTaskCreate(input_task, "audio_input", 2048 * 3, this, 8, &audio_input_task_handle_) ==
         pdPASS) {
         ++started;
     }
+    if (xTaskCreate(output_task, "audio_output", 2048 * 2, this, 6, &audio_output_task_handle_) ==
+        pdPASS) {
+        ++started;
+    }
+    if (xTaskCreate(codec_task, "opus_codec", 2048 * 12, this, 5, &opus_codec_task_handle_) ==
+        pdPASS) {
+        ++started;
+    }
+#endif
 #else
     if (xTaskCreate(input_task, "audio_input", 2048 * 2, this, 8, &audio_input_task_handle_) ==
         pdPASS) {
         ++started;
     }
-    if (xTaskCreate(output_task, "audio_output", 2048, this, 4, &audio_output_task_handle_) ==
+    if (xTaskCreate(output_task, "audio_output", 2048, this, 6, &audio_output_task_handle_) ==
+        pdPASS) {
+        ++started;
+    }
+    if (xTaskCreate(codec_task, "opus_codec", 2048 * 12, this, 5, &opus_codec_task_handle_) ==
         pdPASS) {
         ++started;
     }
 #endif
-    if (xTaskCreate(codec_task, "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_) ==
-        pdPASS) {
-        ++started;
-    }
     if (started != 3) {
         ESP_LOGE(TAG, "Failed to create all audio tasks (%d/3)", started);
         for (int i = started; i < 3; ++i) {
@@ -222,6 +243,7 @@ void AudioService::Stop() {
         audio_decode_queue_.clear();
         audio_playback_queue_.clear();
         audio_testing_queue_.clear();
+        playback_primed_ = false;
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
     }
@@ -373,6 +395,13 @@ void AudioService::AudioInputTask() {
 }
 
 void AudioService::AudioOutputTask() {
+#if CONFIG_SPIRAM
+    constexpr size_t kPrebufferFrames = 3;  // 180ms 抖动预缓冲，吸收 Wi-Fi 抖动
+    constexpr auto kPrebufferTimeout = std::chrono::milliseconds(120);
+#else
+    constexpr size_t kPrebufferFrames = 2;
+    constexpr auto kPrebufferTimeout = std::chrono::milliseconds(80);
+#endif
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
         audio_queue_cv_.wait(
@@ -381,21 +410,40 @@ void AudioService::AudioOutputTask() {
             break;
         }
 
+        if (!playback_primed_) {
+            const uint32_t gen = playback_generation_;
+            audio_queue_cv_.wait_for(lock, kPrebufferTimeout, [this, gen]() {
+                return service_stopped_.load() || gen != playback_generation_ ||
+                       (audio_playback_queue_.size() + audio_decode_queue_.size()) >=
+                           kPrebufferFrames;
+            });
+            if (service_stopped_.load()) {
+                break;
+            }
+            if (audio_playback_queue_.empty()) {
+                continue;
+            }
+            playback_primed_ = true;
+        }
+
         auto task = std::move(audio_playback_queue_.front());
         audio_playback_queue_.pop_front();
         output_in_flight_ = true;
         audio_queue_cv_.notify_all();
         lock.unlock();
 
-        NoteMusicOutputActivity();
-
         if (task.playback_id != 0 && callbacks_.on_playback_progress) {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
         {
-            /* 与音乐播放线程共用 I2S 写锁，避免两路 PCM 交错写入。 */
+            /* 与音乐播放线程共用 I2S 写锁，单次加锁内完成使能与输出，避免频繁争抢。 */
             std::lock_guard<std::mutex> output_lock(output_write_mutex_);
+            if (!codec_->output_enabled()) {
+                esp_timer_stop(audio_power_timer_);
+                esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
+                codec_->EnableOutput(true);
+            }
             codec_->OutputData(task.pcm);
             /* Update the last output time under output_write_mutex_ */
             last_output_time_ = std::chrono::steady_clock::now();
@@ -414,6 +462,9 @@ void AudioService::AudioOutputTask() {
         }
 #endif
         output_in_flight_ = false;
+        if (IsPlaybackDrainedLocked()) {
+            playback_primed_ = false;
+        }
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
         lock.unlock();
@@ -664,6 +715,14 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
                        audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE;
             });
         } else {
+            const uint32_t dropped = ++debug_statistics_.decode_drop_count;
+            lock.unlock();
+            int64_t now = esp_timer_get_time();
+            if (now - last_decode_drop_log_time_ >= 1000000) {
+                last_decode_drop_log_time_ = now;
+                ESP_LOGW(TAG, "Decode queue is full, dropping incoming packet (dropped %lu so far)",
+                         (unsigned long)dropped);
+            }
             return false;
         }
     }
@@ -888,6 +947,7 @@ void AudioService::ResetDecoder() {
         audio_decode_queue_.clear();
         audio_playback_queue_.clear();
         audio_testing_queue_.clear();
+        playback_primed_ = false;
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
     }
