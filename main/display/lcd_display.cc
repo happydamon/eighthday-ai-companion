@@ -163,12 +163,18 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
 
     ESP_LOGI(TAG, "Initialize LVGL port");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    port_cfg.task_priority = 1;
+    /* 优先级设为 3（位于 Core 0，严格高于 prio=1/2 后台拉取与 idle，保证学写字 30fps
+     * 笔顺动画与跟手描红流畅；同时严格低于 music_dl=6 / main=10 / audio_input=15 /
+     * udp_receive=16 / LWIP=18 / Wi-Fi=23，且与 Core 1 实时音频核完全物理隔离）。 */
+    port_cfg.task_priority = 3;
     /* 默认 7KB 栈对 480×480 上的 canvas（ARGB8888 逐像素混合）与长文案排版偏紧，
      * 功能页（学写字画板）在重绘时容易踩爆栈导致重启，这里统一放宽到 12KB。 */
     port_cfg.task_stack = 12 * 1024;
 #if CONFIG_SOC_CPU_CORES_NUM > 1
-    port_cfg.task_affinity = 1;
+    /* 将 LVGL(prio=1) 放到 Core 0（与 SPI2/I2C 中断及 main 同核），让 Core 1 专职运行
+     * audio_output / opus_codec / AFE / music_play 实时音频管线，彻底隔离切页重绘对 Core 1
+     * L1 缓存与音频解码输出的冲击。 */
+    port_cfg.task_affinity = 0;
 #endif
     lvgl_port_init(&port_cfg);
 
@@ -231,7 +237,10 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
 
     ESP_LOGI(TAG, "Initialize LVGL port");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    port_cfg.task_priority = 1;
+    /* 优先级设为 3（位于 Core 0，严格高于 prio=1/2 后台拉取与 idle，保证学写字 30fps
+     * 笔顺动画与跟手描红流畅；同时严格低于 music_dl=6 / main=10 / audio_input=15 /
+     * udp_receive=16 / LWIP=18 / Wi-Fi=23，且与 Core 1 实时音频核完全物理隔离）。 */
+    port_cfg.task_priority = 3;
     port_cfg.timer_period_ms = 50;
     lvgl_port_init(&port_cfg);
 

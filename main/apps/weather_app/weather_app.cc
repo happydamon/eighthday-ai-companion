@@ -175,7 +175,7 @@ bool JsonBool(const cJSON* root, const char* key) {
 }
 
 #ifdef ESP_PLATFORM
-bool DefaultHttpGet(const std::string& url, std::string& body, std::string& error) {
+bool DefaultHttpGetOnce(const std::string& url, std::string& body, std::string& error) {
     constexpr size_t kMaxWeatherBodyBytes = 64 * 1024;
     auto& board = Board::GetInstance();
     auto network = board.GetNetwork();
@@ -230,6 +230,15 @@ bool DefaultHttpGet(const std::string& url, std::string& body, std::string& erro
         return false;
     }
     return true;
+}
+
+bool DefaultHttpGet(const std::string& url, std::string& body, std::string& error) {
+    if (DefaultHttpGetOnce(url, body, error)) {
+        return true;
+    }
+    ESP_LOGW(kTag, "天气 HTTP 请求失败（%s），250ms 后重试一次", error.c_str());
+    vTaskDelay(pdMS_TO_TICKS(250));
+    return DefaultHttpGetOnce(url, body, error);
 }
 #endif
 
@@ -561,6 +570,12 @@ bool WeatherApp::FinishFetch(unsigned epoch, bool ok, const std::string& error, 
                 error_.clear();
                 ESP_LOGI(kTag, "weather ok: %s %.1fC %s", data_.city.c_str(), data_.temp_c,
                          data_.desc.c_str());
+            } else if (data_.valid && (data_.city == city_ || data_.city == resolved_city_)) {
+                /* 后台静默刷新失败但当前城市已有有效缓存：保留缓存可用，不误报「查不到」 */
+                status_ = Status::kReady;
+                error_.clear();
+                ESP_LOGW(kTag, "weather refresh failed (%s), keeping cached %s", error.c_str(),
+                         data_.city.c_str());
             } else {
                 status_ = Status::kError;
                 error_ = error;
@@ -636,15 +651,14 @@ void WeatherApp::Fetch() {
         std::string region;
         bool resolved = false;
         bool from_ip = false;
-        /* 未手动指定城市时先按 IP 定位（只试一次，失败则回退到默认城市） */
+        /* 未手动指定城市时先按 IP 定位；失败不永久锁死 located_，网络恢复后仍可再定位 */
         if (!manual && !located) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                located_ = true;
-            }
             resolved = LocateByIp(lat, lon, name, region, error);
             from_ip = resolved;
-            if (!resolved) {
+            if (resolved) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                located_ = true;
+            } else {
                 ESP_LOGW(kTag, "ip locate failed: %s（回退默认城市）", error.c_str());
                 error.clear();
             }
@@ -690,7 +704,17 @@ void WeatherApp::Fetch() {
 
     ok = FetchForecast(lat, lon, display_city, display_region, data, error);
     if (ok) {
-        /* 空气质量失败只留空，不影响主天气 */
+        /* 主天气一回来立刻置为 kReady，让小智语音查询秒级拿到完整天气，
+         * 不被可选的空气质量第二次 HTTPS 请求阻塞 2~8 秒；空气质量稍后静默补全。 */
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (epoch == request_epoch_) {
+                data_ = data;
+                status_ = Status::kReady;
+                error_.clear();
+                ++revision_;
+            }
+        }
         FetchAirQuality(lat, lon, data);
     }
     finish(ok, error, &data);

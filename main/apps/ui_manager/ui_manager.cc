@@ -7,10 +7,8 @@ namespace {
 constexpr const char* kTag = "UiManager";
 constexpr uint32_t kLockTimeoutMs = 3000;
 
-/* 轻量页面滑入动画：只改 X 坐标，不做全屏容器透明度混合（避免 LVGL 9 分配 480×480
- * 离屏图层缓冲区导致 QSPI 帧率骤降与内存峰值飙升）。 */
-constexpr int kEnterOffsetX = 28;
-constexpr int kAnimInMs = 150;
+/* 页面切换改为单帧直切：480×480 整屏滑入动画会在 150ms 内触发 5~8 次整屏 QSPI/PSRAM 重绘，
+ * 既增加切页延迟，又与语音播报争抢总线带宽；单帧直切干脆利落且零额外总线压力。 */
 
 class LvglLockGuard {
 public:
@@ -36,30 +34,6 @@ public:
 private:
     bool locked_ = false;
 };
-
-void AnimSetX(void* obj, int32_t value) {
-    auto* target = static_cast<lv_obj_t*>(obj);
-    if (target != nullptr && lv_obj_is_valid(target)) {
-        lv_obj_set_x(target, value);
-    }
-}
-
-void AnimateIn(lv_obj_t* obj) {
-    if (obj == nullptr || !lv_obj_is_valid(obj)) {
-        return;
-    }
-    lv_anim_delete(obj, nullptr);
-    lv_obj_set_x(obj, kEnterOffsetX);
-
-    lv_anim_t slide;
-    lv_anim_init(&slide);
-    lv_anim_set_var(&slide, obj);
-    lv_anim_set_exec_cb(&slide, AnimSetX);
-    lv_anim_set_values(&slide, kEnterOffsetX, 0);
-    lv_anim_set_duration(&slide, kAnimInMs);
-    lv_anim_set_path_cb(&slide, lv_anim_path_ease_out);
-    lv_anim_start(&slide);
-}
 
 void HideContainerImmediately(lv_obj_t* obj) {
     if (obj == nullptr || !lv_obj_is_valid(obj)) {
@@ -273,12 +247,8 @@ void UiManager::ShowPageLocked(const std::string& id, bool push_stack) {
 
     lv_obj_clear_flag(entry->container, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(entry->container);
-    if (visible && !prev.empty() && prev != id) {
-        AnimateIn(entry->container);
-    } else {
-        lv_anim_delete(entry->container, nullptr);
-        lv_obj_set_x(entry->container, 0);
-    }
+    lv_anim_delete(entry->container, nullptr);
+    lv_obj_set_x(entry->container, 0);
 
     /* 先更新路由状态再回调 OnShow：页面内部会检查 CurrentPageId()/IsPageVisible()。 */
     SetState(id, true);

@@ -2,6 +2,7 @@
  * 所有工具都直接操作 WeatherApp，触摸页面与语音走同一个状态源。 */
 #include "weather_mcp.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -18,20 +19,31 @@ std::string Place(const WeatherApp::Data& data) {
     return place;
 }
 
+std::string FormatTemp(double celsius) {
+    /* 语音播报统一四舍五入到整数度并写明「零下」，避免 TTS 把 "-1.8°C" 吞掉小数点读成"零下1 8度"。
+     */
+    const int deg = static_cast<int>(std::lround(celsius));
+    if (deg < 0) {
+        return "零下" + std::to_string(-deg) + "度";
+    }
+    return std::to_string(deg) + "度";
+}
+
 std::string Describe(const WeatherApp::Data& data) {
     char buffer[384];
     std::snprintf(buffer, sizeof(buffer),
-                  "%s：%s，当前 %.1f°C（体感 %.1f°C），今日 %.1f°C ~ %.1f°C，湿度 "
+                  "%s：%s，当前%s（体感%s），今日%s到%s，湿度 "
                   "%d%%，%s，%s，观测时间 %s。",
-                  Place(data).c_str(), data.desc.c_str(), data.temp_c, data.feels_like_c,
-                  data.temp_min_c, data.temp_max_c, data.humidity,
+                  Place(data).c_str(), data.desc.c_str(), FormatTemp(data.temp_c).c_str(),
+                  FormatTemp(data.feels_like_c).c_str(), FormatTemp(data.temp_min_c).c_str(),
+                  FormatTemp(data.temp_max_c).c_str(), data.humidity,
                   data.wind_text.empty() ? "无风数据" : data.wind_text.c_str(),
                   data.aqi_text.empty() ? "暂无空气质量数据" : data.aqi_text.c_str(),
                   data.observed.c_str());
     return buffer;
 }
 
-Result WaitReady(WeatherApp& app, int timeout_ms = 2500) {
+Result WaitReady(WeatherApp& app, int timeout_ms = 12000) {
     for (int i = 0; i < timeout_ms / 100; ++i) {
         const WeatherApp::Status status = app.GetStatus();
         if (status == WeatherApp::Status::kReady && app.GetData().valid) {
@@ -45,7 +57,7 @@ Result WaitReady(WeatherApp& app, int timeout_ms = 2500) {
     if (app.GetData().valid && app.GetStatus() == WeatherApp::Status::kReady) {
         return Result::Ok(std::string());
     }
-    return Result::Error("天气数据尚未就绪，请稍后再试。");
+    return Result::Error("天气数据获取超时，请稍后再试。");
 }
 
 Result ReadyData(WeatherApp& app, WeatherApp::Data& data) {
@@ -61,9 +73,10 @@ Result ReadyData(WeatherApp& app, WeatherApp::Data& data) {
 }
 
 std::string DescribeDay(const WeatherApp::Day& day) {
-    char buffer[96];
-    std::snprintf(buffer, sizeof(buffer), "%s %.1f°C ~ %.1f°C，%s", day.label.c_str(), day.min_c,
-                  day.max_c, WeatherApp::DescribeCode(day.code));
+    char buffer[128];
+    std::snprintf(buffer, sizeof(buffer), "%s%s到%s，%s", day.label.c_str(),
+                  FormatTemp(day.min_c).c_str(), FormatTemp(day.max_c).c_str(),
+                  WeatherApp::DescribeCode(day.code));
     return buffer;
 }
 
@@ -188,13 +201,20 @@ void RegisterWeatherTools(Registry& registry) {
                  }
                  return Result::Error("不支持的 action：" + action +
                                       "（set_local/return_local/switch）");
-             }});
+             },
+             /* run_async = */ true});
 
     registry.Add(Tool{"self.weather.forecast",
                       "查询天气预报。day 可填 today / tomorrow / days（默认 days）。",
                       {StringParam("day", false, 16, "days")},
                       [](const Args& args) -> Result {
                           WeatherApp& app = WeatherApp::GetInstance();
+                          const WeatherApp::Snapshot snap = app.GetSnapshot();
+                          if (!snap.data.valid || snap.status == WeatherApp::Status::kError) {
+                              app.RequestRefresh(true);
+                          } else {
+                              app.RequestRefresh(false);
+                          }
                           WeatherApp::Data data;
                           Result ready = ReadyData(app, data);
                           if (!ready.ok) {
@@ -205,7 +225,8 @@ void RegisterWeatherTools(Registry& registry) {
                               return Result::Error("暂时没有可用的天气预报数据。");
                           }
                           return Result::Ok(text);
-                      }});
+                      },
+                      /* run_async = */ true});
 }
 
 }  // namespace mcp

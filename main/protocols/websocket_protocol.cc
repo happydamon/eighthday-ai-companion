@@ -7,6 +7,8 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <cstring>
 #include "assets/lang_config.h"
 
@@ -106,6 +108,11 @@ bool WebsocketProtocol::OpenAudioChannel() {
     websocket_->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
 
     websocket_->OnData([this](const char* data, size_t len, bool binary) {
+        // esp-ml307 的 ssl_receive/tcp_receive 默认创建在优先级 1，自动提权到 16
+        // 避免切页饿死下行语音。
+        if (uxTaskPriorityGet(nullptr) < 16) {
+            vTaskPrioritySet(nullptr, 16);
+        }
         if (binary) {
             if (on_incoming_audio_ != nullptr) {
                 if (version_ == 2) {

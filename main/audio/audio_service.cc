@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <cstring>
 
@@ -42,6 +43,12 @@ AudioService::~AudioService() {
     }
     if (output_resampler_ != nullptr) {
         esp_ae_rate_cvt_close(output_resampler_);
+    }
+    if (opus_codec_task_stack_ != nullptr) {
+        heap_caps_free(opus_codec_task_stack_);
+    }
+    if (opus_codec_task_buffer_ != nullptr) {
+        heap_caps_free(opus_codec_task_buffer_);
     }
 }
 
@@ -166,47 +173,82 @@ void AudioService::Start() {
         vTaskDelete(NULL);
     };
 
+    auto start_opus_codec_task = [&](UBaseType_t prio, BaseType_t core_id) -> bool {
+        constexpr size_t kOpusCodecStackBytes = 2048 * 12;
+#if CONFIG_SPIRAM
+        // Opus 编解码与重采样不涉及 Flash/NVS 写操作，24KB 栈放 PSRAM 可释放 24KB 内部 SRAM，
+        // 避免播放音乐（HTTPS + 24KB music_play 栈）后内部 SRAM 耗尽导致唤醒建连失败。
+        if (opus_codec_task_stack_ == nullptr) {
+            opus_codec_task_stack_ = static_cast<StackType_t*>(
+                heap_caps_malloc(kOpusCodecStackBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+        if (opus_codec_task_buffer_ == nullptr) {
+            opus_codec_task_buffer_ = static_cast<StaticTask_t*>(
+                heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+        if (opus_codec_task_stack_ != nullptr && opus_codec_task_buffer_ != nullptr) {
+            opus_codec_task_handle_ =
+                (core_id == tskNO_AFFINITY)
+                    ? xTaskCreateStatic(codec_task, "opus_codec", kOpusCodecStackBytes, this, prio,
+                                        opus_codec_task_stack_, opus_codec_task_buffer_)
+                    : xTaskCreateStaticPinnedToCore(codec_task, "opus_codec", kOpusCodecStackBytes,
+                                                    this, prio, opus_codec_task_stack_,
+                                                    opus_codec_task_buffer_, core_id);
+            if (opus_codec_task_handle_ != nullptr) {
+                return true;
+            }
+        }
+#endif
+        if (core_id == tskNO_AFFINITY) {
+            return xTaskCreate(codec_task, "opus_codec", kOpusCodecStackBytes, this, prio,
+                               &opus_codec_task_handle_) == pdPASS;
+        }
+        return xTaskCreatePinnedToCore(codec_task, "opus_codec", kOpusCodecStackBytes, this, prio,
+                                       &opus_codec_task_handle_, core_id) == pdPASS;
+    };
+
 #if CONFIG_USE_AUDIO_PROCESSOR
 #if CONFIG_SOC_CPU_CORES_NUM > 1
-    // 双核分工：Core 0 承接 Wi-Fi/LWIP/主循环/I2S 采集；Core 1 承接实时解码(prio 6)与
-    // I2S 输出(prio 7)，高于 AFE(prio 4) 与 LVGL(prio 1)，避免播报语音被抢占卡顿。
-    if (xTaskCreatePinnedToCore(input_task, "audio_input", 2048 * 3, this, 8,
+    // 双核实时音频优先级梯队（全员严格高于 main=10 与 LVGL 优先级继承上限 10，
+    // 低于 LWIP=18 / esp_timer=22 / Wi-Fi=23）：
+    //   Core 0: audio_input(15)
+    //   Core 1: audio_output(14) > opus_codec(13) > AFE(12) > music_play(11) >> LVGL(1, 继承上限
+    //   10)
+    // 彻底杜绝对话期间切页/返回触发 LVGL 互斥锁优先级继承抢占音频线程导致的语音卡顿。
+    if (xTaskCreatePinnedToCore(input_task, "audio_input", 2048 * 3, this, 15,
                                 &audio_input_task_handle_, 0) == pdPASS) {
         ++started;
     }
-    if (xTaskCreatePinnedToCore(output_task, "audio_output", 2048 * 2, this, 7,
+    if (xTaskCreatePinnedToCore(output_task, "audio_output", 2048 * 2, this, 14,
                                 &audio_output_task_handle_, 1) == pdPASS) {
         ++started;
     }
-    if (xTaskCreatePinnedToCore(codec_task, "opus_codec", 2048 * 12, this, 6,
-                                &opus_codec_task_handle_, 1) == pdPASS) {
+    if (start_opus_codec_task(13, 1)) {
         ++started;
     }
 #else
-    if (xTaskCreate(input_task, "audio_input", 2048 * 3, this, 8, &audio_input_task_handle_) ==
+    if (xTaskCreate(input_task, "audio_input", 2048 * 3, this, 14, &audio_input_task_handle_) ==
         pdPASS) {
         ++started;
     }
-    if (xTaskCreate(output_task, "audio_output", 2048 * 2, this, 6, &audio_output_task_handle_) ==
+    if (xTaskCreate(output_task, "audio_output", 2048 * 2, this, 13, &audio_output_task_handle_) ==
         pdPASS) {
         ++started;
     }
-    if (xTaskCreate(codec_task, "opus_codec", 2048 * 12, this, 5, &opus_codec_task_handle_) ==
-        pdPASS) {
+    if (start_opus_codec_task(12, tskNO_AFFINITY)) {
         ++started;
     }
 #endif
 #else
-    if (xTaskCreate(input_task, "audio_input", 2048 * 2, this, 8, &audio_input_task_handle_) ==
+    if (xTaskCreate(input_task, "audio_input", 2048 * 2, this, 14, &audio_input_task_handle_) ==
         pdPASS) {
         ++started;
     }
-    if (xTaskCreate(output_task, "audio_output", 2048, this, 6, &audio_output_task_handle_) ==
+    if (xTaskCreate(output_task, "audio_output", 2048, this, 13, &audio_output_task_handle_) ==
         pdPASS) {
         ++started;
     }
-    if (xTaskCreate(codec_task, "opus_codec", 2048 * 12, this, 5, &opus_codec_task_handle_) ==
-        pdPASS) {
+    if (start_opus_codec_task(12, tskNO_AFFINITY)) {
         ++started;
     }
 #endif
@@ -281,12 +323,13 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
             uint32_t output_samples = 0;
             esp_ae_rate_cvt_get_max_out_sample_num(input_resampler_, in_sample_num,
                                                    &output_samples);
-            auto resampled = std::vector<int16_t>(output_samples * codec_->input_channels());
+            resampled_input_buffer_.resize(output_samples * codec_->input_channels());
             uint32_t actual_output = output_samples;
             esp_ae_rate_cvt_process(input_resampler_, (esp_ae_sample_t)data.data(), in_sample_num,
-                                    (esp_ae_sample_t)resampled.data(), &actual_output);
-            resampled.resize(actual_output * codec_->input_channels());
-            data = std::move(resampled);
+                                    (esp_ae_sample_t)resampled_input_buffer_.data(),
+                                    &actual_output);
+            data.assign(resampled_input_buffer_.begin(),
+                        resampled_input_buffer_.begin() + actual_output * codec_->input_channels());
         }
     } else {
         data.resize(samples * codec_->input_channels());
@@ -396,8 +439,8 @@ void AudioService::AudioInputTask() {
 
 void AudioService::AudioOutputTask() {
 #if CONFIG_SPIRAM
-    constexpr size_t kPrebufferFrames = 3;  // 180ms 抖动预缓冲，吸收 Wi-Fi 抖动
-    constexpr auto kPrebufferTimeout = std::chrono::milliseconds(120);
+    constexpr size_t kPrebufferFrames = 5;  // 300ms 抖动预缓冲，兼顾首字低延迟与抗 Wi-Fi 抖动
+    constexpr auto kPrebufferTimeout = std::chrono::milliseconds(240);
 #else
     constexpr size_t kPrebufferFrames = 2;
     constexpr auto kPrebufferTimeout = std::chrono::milliseconds(80);

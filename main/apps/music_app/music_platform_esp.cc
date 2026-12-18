@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <esp_log.h>
+#include <esp_timer.h>
 
 #include "application.h"
 #include "audio_codec.h"
@@ -45,11 +46,13 @@ AudioCodec* Codec() {
  * 既避免把音乐灌进云端 ASR，又能立刻起播不干等；播放期间用户再次唤醒则不会误关对话。 */
 std::atomic<bool> g_exit_listening_for_music{false};
 
-/* 语音优先：正在收音/说话/升级时不给音乐写 I2S。 */
+/* 语音优先：正在收音/说话/播报/升级，或本地提示音/TTS 尚未播完时不给音乐写 I2S。 */
 bool DeviceBusy() {
     auto& app = Application::GetInstance();
     const DeviceState state = app.GetDeviceState();
-    if (state == kDeviceStateListening && g_exit_listening_for_music.exchange(false)) {
+    const bool audio_playing = !app.GetAudioService().IsPlaybackIdle();
+    if (state == kDeviceStateListening && !audio_playing &&
+        g_exit_listening_for_music.exchange(false)) {
         ESP_LOGI(kTag, "音乐已就绪，自动结束语音聆听并开始播放");
         app.Schedule([]() {
             auto& application = Application::GetInstance();
@@ -62,9 +65,9 @@ bool DeviceBusy() {
     if (state == kDeviceStateIdle) {
         g_exit_listening_for_music.store(false);
     }
-    return state == kDeviceStateListening || state == kDeviceStateSpeaking ||
-           state == kDeviceStateConnecting || state == kDeviceStateUpgrading ||
-           state == kDeviceStateActivating;
+    return audio_playing || state == kDeviceStateListening || state == kDeviceStateSpeaking ||
+           state == kDeviceStateConnecting || state == kDeviceStateNotifying ||
+           state == kDeviceStateUpgrading || state == kDeviceStateActivating;
 }
 
 bool EspHttpGet(const std::string& url, std::string& body, std::string& error) {
@@ -123,8 +126,10 @@ bool EspHttpGet(const std::string& url, std::string& body, std::string& error) {
 
 class HttpStreamReader : public StreamReader {
 public:
-    explicit HttpStreamReader(std::unique_ptr<Http> http)
-        : http_(std::move(http)), body_length_(http_ ? http_->GetBodyLength() : 0) {}
+    explicit HttpStreamReader(std::unique_ptr<Http> http, bool partial_content = false)
+        : http_(std::move(http)),
+          body_length_(http_ ? http_->GetBodyLength() : 0),
+          partial_content_(partial_content) {}
 
     int Read(uint8_t* buffer, int size) override {
         if (http_ == nullptr) {
@@ -138,6 +143,7 @@ public:
     }
 
     size_t ContentLength() const override { return body_length_; }
+    bool IsPartialContent() const override { return partial_content_; }
 
     void Close() override {
         if (http_ != nullptr) {
@@ -149,6 +155,7 @@ public:
 private:
     std::unique_ptr<Http> http_;
     size_t body_length_ = 0;
+    bool partial_content_ = false;
 };
 
 std::string ResolveRedirectUrl(const std::string& current_url, const std::string& location) {
@@ -173,7 +180,8 @@ std::string ResolveRedirectUrl(const std::string& current_url, const std::string
     return origin + "/" + location;
 }
 
-std::unique_ptr<StreamReader> EspOpenStream(const std::string& url, std::string& error) {
+std::unique_ptr<StreamReader> EspOpenStreamRange(const std::string& url, uint64_t range_start,
+                                                 std::string& error) {
     auto& board = Board::GetInstance();
     auto network = board.GetNetwork();
     if (network == nullptr) {
@@ -185,17 +193,22 @@ std::unique_ptr<StreamReader> EspOpenStream(const std::string& url, std::string&
 
     constexpr int kMaxRedirects = 4;
     std::string current_url = url;
+    uint64_t active_range = range_start;
     for (int hop = 0; hop <= kMaxRedirects; ++hop) {
         auto http = network->CreateHttp(0);
         if (http == nullptr) {
             error = "创建 HTTP 客户端失败";
             return nullptr;
         }
-        ESP_LOGI(kTag, "打开音频流(hop=%d): %s", hop, current_url.c_str());
+        ESP_LOGI(kTag, "打开音频流(hop=%d, range=%llu): %s", hop,
+                 static_cast<unsigned long long>(active_range), current_url.c_str());
         http->SetTimeout(kStreamTimeoutMs);
         http->SetHeader("Accept", "*/*");
         http->SetHeader("User-Agent",
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+        if (active_range > 0) {
+            http->SetHeader("Range", "bytes=" + std::to_string(active_range) + "-");
+        }
         auto opened = http->Open("GET", current_url);
         if (!opened) {
             error = opened.error().ToString();
@@ -208,6 +221,14 @@ std::unique_ptr<StreamReader> EspOpenStream(const std::string& url, std::string&
             ESP_LOGW(kTag, "音频流状态异常: %s", error.c_str());
             http->Close();
             return nullptr;
+        }
+        if (active_range > 0 &&
+            (*status == 400 || *status == 403 || *status == 416 || *status == 501)) {
+            /* 部分音源/签名直链不接受 Range 请求头：去掉 Range 重新请求，由下载线程快速跳过续播 */
+            ESP_LOGW(kTag, "音频流 Range 请求返回 HTTP %d，回退普通 GET 后跳过续播", *status);
+            http->Close();
+            active_range = 0;
+            continue;
         }
         if (*status == 301 || *status == 302 || *status == 303 || *status == 307 ||
             *status == 308) {
@@ -228,11 +249,16 @@ std::unique_ptr<StreamReader> EspOpenStream(const std::string& url, std::string&
             http->Close();
             return nullptr;
         }
-        ESP_LOGI(kTag, "音频流已连接 HTTP %d", *status);
-        return std::make_unique<HttpStreamReader>(std::move(http));
+        const bool partial = (active_range > 0 && *status == 206);
+        ESP_LOGI(kTag, "音频流已连接 HTTP %d (partial=%d)", *status, partial ? 1 : 0);
+        return std::make_unique<HttpStreamReader>(std::move(http), partial);
     }
     error = "音频源重定向次数过多";
     return nullptr;
+}
+
+std::unique_ptr<StreamReader> EspOpenStream(const std::string& url, std::string& error) {
+    return EspOpenStreamRange(url, 0, error);
 }
 
 /* 把任意采样率/声道的 PCM 使用 Q16.16 定点整数线性重采样成 codec 的输出格式后写 I2S。
@@ -382,8 +408,19 @@ public:
     void Close() override {
         frame_.clear();
         last_.clear();
-        if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() == kDeviceStateIdle) {
             Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+            /* 音乐结束后在主循环复核一次唤醒词状态，确保空闲待命下随时可唤醒。 */
+            app.Schedule([]() {
+                auto& application = Application::GetInstance();
+                if (application.GetDeviceState() == kDeviceStateIdle &&
+                    application.GetAudioService().IsAfeWakeWord() &&
+                    !application.GetAudioService().IsWakeWordRunning()) {
+                    ESP_LOGW(kTag, "音乐结束后唤醒未开启，自动恢复唤醒词检测");
+                    application.GetAudioService().EnableWakeWordDetection(true);
+                }
+            });
         }
     }
 
@@ -437,6 +474,7 @@ void InstallPlatformBackend(MusicApp& app) {
     Backend backend;
     backend.get_json = EspHttpGet;
     backend.open_stream = EspOpenStream;
+    backend.open_stream_range = EspOpenStreamRange;
     backend.sink = &sink;
     backend.set_volume = [](int volume) {
         auto codec = Codec();
@@ -452,21 +490,107 @@ void InstallPlatformBackend(MusicApp& app) {
     backend.on_play_requested = []() { g_exit_listening_for_music.store(true); };
     app.SetBackend(backend);
 
-    /* 参考 xiaozhi-esp32-music：只要设备离开 Idle（唤醒词触发/按键对话/通知），
-     * 立即停止音乐拉流与播放，彻底释放 CPU、Wi-Fi 和 I2S 给小智语音交互。 */
+    /* 语音交互（唤醒/对话/计时器或闹钟播报）期间立即关闭音乐连接释放 Wi-Fi 缓冲，
+     * 完整释放 CPU、Wi-Fi 和 I2S；若小智回答完进入静默 Listening 超过 4 秒无人继续追问，
+     * 自动退出聆听回到 Idle 并按断点续播音乐。
+     * 一旦检测到用户开口继续说话，立刻停止该定时器，绝不因时长上限截断用户长句。 */
     static bool s_state_listener_registered = false;
+    static esp_timer_handle_t s_resume_listen_timer = nullptr;
+    static std::atomic<int> s_silent_listen_ticks{0};
+    static std::atomic<int> s_voice_listen_ticks{0};
     if (!s_state_listener_registered) {
         s_state_listener_registered = true;
+        esp_timer_create_args_t timer_args = {
+            .callback =
+                [](void*) {
+                    Application::GetInstance().Schedule([]() {
+                        auto& application = Application::GetInstance();
+                        auto& music_app = MusicApp::Get();
+                        if (application.GetDeviceState() != kDeviceStateListening ||
+                            !music_app.HasVoiceResumePending()) {
+                            if (s_resume_listen_timer != nullptr) {
+                                esp_timer_stop(s_resume_listen_timer);
+                            }
+                            s_silent_listen_ticks.store(0);
+                            s_voice_listen_ticks.store(0);
+                            return;
+                        }
+                        if (!application.GetAudioService().IsPlaybackIdle()) {
+                            s_silent_listen_ticks.store(0);
+                            return;
+                        }
+                        if (application.GetAudioService().IsVoiceDetected()) {
+                            s_silent_listen_ticks.store(0);
+                            const int voice_ticks = s_voice_listen_ticks.fetch_add(1) + 1;
+                            if (voice_ticks >= 2) {
+                                // 检测到用户已开口追问/讲述（>=1秒），停止自动退出定时器，
+                                // 交由正常语音对话自然结束，避免截断长句。
+                                if (s_resume_listen_timer != nullptr) {
+                                    esp_timer_stop(s_resume_listen_timer);
+                                }
+                                s_voice_listen_ticks.store(0);
+                                ESP_LOGI(
+                                    kTag,
+                                    "检测到用户正在说话，取消自动退出聆听，等待本轮对话自然结束");
+                            }
+                            return;
+                        }
+                        const int silent = s_silent_listen_ticks.fetch_add(1) + 1;
+                        if (silent >= 8) {
+                            if (s_resume_listen_timer != nullptr) {
+                                esp_timer_stop(s_resume_listen_timer);
+                            }
+                            s_silent_listen_ticks.store(0);
+                            s_voice_listen_ticks.store(0);
+                            ESP_LOGI(kTag, "小智回复结束且连续静默 %d.%ds，自动结束聆听并续播音乐",
+                                     silent / 2, (silent % 2) * 5);
+                            application.ToggleChatState();
+                        }
+                    });
+                },
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "music_resume_listen",
+            .skip_unhandled_events = true,
+        };
+        esp_timer_create(&timer_args, &s_resume_listen_timer);
+
         Application::GetInstance().RegisterStateChangeCallback([](DeviceState previous_state,
                                                                   DeviceState new_state) {
-            if (previous_state == kDeviceStateIdle && new_state != kDeviceStateIdle) {
-                auto& music_app = MusicApp::Get();
+            auto& music_app = MusicApp::Get();
+            if (s_resume_listen_timer != nullptr && new_state != kDeviceStateListening) {
+                esp_timer_stop(s_resume_listen_timer);
+                s_silent_listen_ticks.store(0);
+                s_voice_listen_ticks.store(0);
+            }
+            if (new_state == kDeviceStateWifiConfiguring || new_state == kDeviceStateUpgrading ||
+                new_state == kDeviceStateActivating || new_state == kDeviceStateFatalError) {
                 const auto st = music_app.status();
                 if (st == Status::kPlaying || st == Status::kBuffering || st == Status::kPaused) {
-                    ESP_LOGI(kTag, "设备离开 Idle(%d->%d)，立即停止音乐以响应语音打断",
-                             static_cast<int>(previous_state), static_cast<int>(new_state));
+                    ESP_LOGI(kTag, "设备进入系统态(%d)，停止音乐播放", static_cast<int>(new_state));
                     music_app.Stop();
                 }
+                return;
+            }
+            if (previous_state == kDeviceStateIdle &&
+                (new_state == kDeviceStateConnecting || new_state == kDeviceStateListening ||
+                 new_state == kDeviceStateSpeaking || new_state == kDeviceStateNotifying)) {
+                music_app.SuspendForVoice();
+            } else if (previous_state == kDeviceStateSpeaking &&
+                       new_state == kDeviceStateListening && music_app.HasVoiceResumePending()) {
+                // 小智已回复完毕并切入待听：每 500ms 检查一次，若连续静默 4 秒无追问则自动退出
+                // 聆听并续播；一旦检测到用户持续开口说话（>=1秒），立即取消定时器绝不截断长句。
+                s_silent_listen_ticks.store(0);
+                s_voice_listen_ticks.store(0);
+                if (s_resume_listen_timer != nullptr) {
+                    esp_timer_stop(s_resume_listen_timer);
+                    esp_timer_start_periodic(s_resume_listen_timer, 500000);
+                }
+            } else if (new_state == kDeviceStateIdle && (previous_state == kDeviceStateConnecting ||
+                                                         previous_state == kDeviceStateListening ||
+                                                         previous_state == kDeviceStateSpeaking ||
+                                                         previous_state == kDeviceStateNotifying)) {
+                music_app.ResumeAfterVoice();
             }
         });
     }

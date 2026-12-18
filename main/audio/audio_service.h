@@ -40,8 +40,8 @@
 #define OPUS_FRAME_DURATION_MS 60
 #define MAX_ENCODE_TASKS_IN_QUEUE 2
 #if CONFIG_SPIRAM
-// 带 PSRAM 的板子留足解码与播放缓冲，吸收 Wi-Fi 抖动和服务端 TTS 突发包，避免丢包/欠载卡顿。
-#define MAX_PLAYBACK_TASKS_IN_QUEUE 6
+// 带 PSRAM 的板子留足解码与播放缓冲（720ms PCM + 3000ms Opus），吸收 Wi-Fi 抖动与 UI 重绘尖峰。
+#define MAX_PLAYBACK_TASKS_IN_QUEUE 12
 #define MAX_DECODE_PACKETS_IN_QUEUE (3000 / OPUS_FRAME_DURATION_MS)
 #else
 #define MAX_PLAYBACK_TASKS_IN_QUEUE 2
@@ -133,6 +133,7 @@ public:
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();
+    uint32_t GetInputCount() const { return debug_statistics_.input_count; }
     bool IsWakeWordRunning() const {
         return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING;
     }
@@ -195,6 +196,8 @@ private:
     TaskHandle_t audio_input_task_handle_ = nullptr;
     TaskHandle_t audio_output_task_handle_ = nullptr;
     TaskHandle_t opus_codec_task_handle_ = nullptr;
+    StackType_t* opus_codec_task_stack_ = nullptr;
+    StaticTask_t* opus_codec_task_buffer_ = nullptr;
     // Start/Stop 串行化；Stop 等待三个任务全部退出后才返回。
     std::mutex lifecycle_mutex_;
     std::mutex task_counter_mutex_;
@@ -204,6 +207,9 @@ private:
     std::mutex output_write_mutex_;
     // 复用音乐 PCM 缓冲，避免每帧堆分配/拷贝造成碎片（由 output_write_mutex_ 保护）。
     std::vector<int16_t> music_output_buffer_;
+    // 复用麦克风重采样输出缓冲，避免 10ms 周期反复在内部 SRAM 堆分配（由 input_resampler_mutex_
+    // 保护）。
+    std::vector<int16_t> resampled_input_buffer_;
     std::mutex audio_queue_mutex_;
     std::condition_variable audio_queue_cv_;
     // Testing records up to AUDIO_TESTING_MAX_DURATION_MS, then swaps into the

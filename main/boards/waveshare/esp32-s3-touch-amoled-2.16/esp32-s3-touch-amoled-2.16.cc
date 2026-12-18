@@ -228,11 +228,13 @@ private:
             screen_sleeping_.store(true);
             ESP_LOGI(TAG, "Entering black-screen standby (wake word remains active)");
             GetBacklight()->SetBrightness(0);
+            WifiBoard::SetPowerSaveLevel(PowerSaveLevel::BALANCED);
         });
         power_save_timer_->OnExitSleepMode([this]() {
             screen_sleeping_.store(false);
             ESP_LOGI(TAG, "Waking screen from black-screen standby");
             GetBacklight()->RestoreBrightness();
+            WifiBoard::SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         });
         power_save_timer_->OnShutdownRequest([this]() {
             // 桌面助手不允许空闲自动断电，避免黑屏后无法语音唤醒；如需彻底关机可长按机身电源键 4
@@ -486,6 +488,8 @@ public:
             }
             WifiManager::GetInstance().StopStation();
             ESP_LOGI(TAG, "Wi-Fi station kept disabled per saved user setting");
+        } else {
+            WifiBoard::SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
         }
     }
 
@@ -493,7 +497,14 @@ public:
         if (level != PowerSaveLevel::LOW_POWER) {
             power_save_timer_->WakeUp();
         }
-        WifiBoard::SetPowerSaveLevel(level);
+        /* 桌面插电 AMOLED 设备严禁进入 WIFI_PS_MAX_MODEM（listen_interval=10，1~3秒深睡），
+         * 否则家用路由器极易静默丢包导致「假断网」以及单次 HTTPS 握手耗时 6 秒以上。
+         * 亮屏/交互期间保持 PERFORMANCE（WIFI_PS_NONE），息屏待机仅降为 BALANCED（MIN_MODEM）。 */
+        const PowerSaveLevel effective =
+            (level == PowerSaveLevel::LOW_POWER)
+                ? (screen_sleeping_.load() ? PowerSaveLevel::BALANCED : PowerSaveLevel::PERFORMANCE)
+                : level;
+        WifiBoard::SetPowerSaveLevel(effective);
     }
 };
 

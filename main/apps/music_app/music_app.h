@@ -85,6 +85,7 @@ public:
     virtual int Read(uint8_t* buffer, int size) = 0;
     virtual void Close() = 0;
     virtual size_t ContentLength() const { return 0; }
+    virtual bool IsPartialContent() const { return false; }
 };
 
 struct Backend {
@@ -93,6 +94,10 @@ struct Backend {
     /* 打开音频流（边下边解码） */
     std::function<std::unique_ptr<StreamReader>(const std::string& url, std::string& error)>
         open_stream;
+    /* 可选：支持 HTTP Range 断点续传的音频流打开接口（range_start > 0 时携带 Range 头） */
+    std::function<std::unique_ptr<StreamReader>(const std::string& url, uint64_t range_start,
+                                                std::string& error)>
+        open_stream_range;
     AudioSink* sink = nullptr; /* 非拥有 */
     /* 可选：音乐音量（0..100）。不注入时使用平台全局音量。 */
     std::function<void(int)> set_volume;
@@ -135,6 +140,11 @@ public:
     void DuckForAlert(int duration_ms);
     /* 提醒被用户确认后立即结束避让（只在确实是提醒暂停时恢复） */
     void EndDuck();
+    /* 语音交互（唤醒/播报/收音/计时器语音提醒）期间立即关闭音乐 HTTP 连接释放 Wi-Fi 缓冲，
+     * 记录精确字节偏移；交互结束回到 Idle 时通过 HTTP Range 自动从原进度续播。 */
+    void SuspendForVoice();
+    void ResumeAfterVoice();
+    bool HasVoiceResumePending() const;
 
     /* ---- 同名候选确认 ---- */
     bool NeedConfirm() const;
@@ -186,6 +196,9 @@ private:
         uint64_t gen = 0;
         int index = -1;
         bool direct_url = false;
+        uint64_t start_offset = 0;
+        int start_position_ms = 0;
+        int saved_duration_ms = 0;
     };
 
     void PrepareLoop();  /* 搜索 / 解析直链 */
@@ -200,8 +213,11 @@ private:
     /* 内部状态操作（调用方需持锁） */
     void SetStatusLocked(Status status);
     void SetErrorLocked(ErrorCode code, const std::string& message);
-    void SubmitPlayLocked(int index, const std::string& url, bool direct_url = false);
+    void SubmitPlayLocked(int index, const std::string& url, bool direct_url = false,
+                          uint64_t start_offset = 0, int start_position_ms = 0,
+                          int saved_duration_ms = 0);
     int NextUntriedIndexLocked(int from_index) const;
+    void SaveResumeAndCloseStreamLocked(bool for_voice);
     void CancelPlaybackLocked();
     void EmitSettleNotice(const std::string& text, bool only_if_search_only = false);
     std::string FormatListLocked(int limit) const;
@@ -250,6 +266,19 @@ private:
     uint64_t resolve_gen_ = 0;
     bool paused_ = false;
     bool ducked_ = false;
+    bool voice_suspended_ = false;
+    bool stream_active_ = false;
+    bool voice_resume_pending_ = false;
+    int active_index_ = -1;
+    std::string active_url_;
+    bool active_direct_url_ = false;
+    uint64_t stream_byte_offset_ = 0;
+    int voice_resume_index_ = -1;
+    std::string voice_resume_url_;
+    bool voice_resume_direct_url_ = false;
+    uint64_t voice_resume_offset_ = 0;
+    int voice_resume_position_ms_ = 0;
+    int voice_resume_duration_ms_ = 0;
     long long duck_until_ms_ = 0;
     bool stop_requested_ = false;
 
@@ -264,10 +293,12 @@ private:
     size_t pipe_head_ = 0;
     size_t pipe_tail_ = 0;
     size_t pipe_count_ = 0;
+    uint64_t pipe_skip_bytes_ = 0;
     std::shared_ptr<StreamReader> pipe_reader_;
     bool pipe_eof_ = false;
     bool pipe_error_ = false;
     bool pipe_aborted_ = false;
+    bool pipe_paused_ = false;
     bool pipe_busy_ = false;
     bool pipe_shutdown_ = false;
 
@@ -275,6 +306,8 @@ private:
     TaskHandle_t prepare_task_ = nullptr;
     TaskHandle_t download_task_ = nullptr;
     TaskHandle_t player_task_ = nullptr;
+    StackType_t* player_task_stack_ = nullptr;
+    StaticTask_t* player_task_buffer_ = nullptr;
     std::condition_variable tasks_exit_cv_;
     int active_tasks_ = 0;
 #else

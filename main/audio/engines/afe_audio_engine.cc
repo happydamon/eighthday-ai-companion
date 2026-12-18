@@ -131,9 +131,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
 
     afe_config->aec_init = codec_->input_reference();
-    /* 音乐等连续全频段播放场景需要更高线性回声消除能力，且避免 VERYAGGR NLP 在双讲时压死唤醒词。 */
+    /* 音乐/播报等连续全频段播放场景需要更高线性回声消除能力，且避免 VERYAGGR NLP
+     * 在双讲时压死唤醒词； 80ms 尾长（filter_length=5）兼顾桌面反射与 CPU 占用。 */
     afe_config->aec_mode = AEC_MODE_FD_HIGH_PERF;
-    afe_config->aec_filter_length = 4;
+    afe_config->aec_filter_length = 5;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_NORMAL;
     afe_config->ns_init = false;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
@@ -143,11 +144,14 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         afe_config->vad_model_name = vad_model_name;
     }
     afe_config->wakenet_init = wake_detector_ == WakeDetector::kWakeNet;
-    afe_config->wakenet_mode = DET_MODE_95;
+    /* DET_MODE_90 为标准灵敏度，双讲（播报 TTS / 听歌）下打断唤醒明显比严格模式 DET_MODE_95 灵敏。
+     */
+    afe_config->wakenet_mode = DET_MODE_90;
     afe_config->afe_ringbuf_size = 80;
-    // 将 AFE 内部任务与 ProcessingTask 统一设在 priority 4（低于 opus_codec=6 与 audio_output=7，
-    // 高于 music_play=2 与 LVGL=1），保证语音播报绝不被 AEC/WakeNet 抢占卡顿，同时保持唤醒灵敏。
-    afe_config->afe_perferred_priority = 4;
+    // 将 AFE 内部任务与 ProcessingTask 统一设在 Core 1 priority 12（严格高于 main=10 与 LVGL
+    // 优先级继承上限 10，同时严格低于 opus_codec=13 与
+    // audio_output=14），确保切页期间唤醒与播报均零抢占。
+    afe_config->afe_perferred_priority = 12;
 #if CONFIG_SOC_CPU_CORES_NUM > 1
     afe_config->afe_perferred_core = 1;
 #endif
@@ -235,14 +239,25 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
+#if CONFIG_SOC_CPU_CORES_NUM > 1
+    processing_task_ = xTaskCreateStaticPinnedToCore(
+        [](void* arg) {
+            auto* engine = static_cast<AfeAudioEngine*>(arg);
+            engine->ProcessingTask();
+            vTaskDelete(nullptr);
+        },
+        "audio_afe", kProcessingTaskStackSize, this, 12, processing_task_stack_,
+        processing_task_buffer_, 1);
+#else
     processing_task_ = xTaskCreateStatic(
         [](void* arg) {
             auto* engine = static_cast<AfeAudioEngine*>(arg);
             engine->ProcessingTask();
             vTaskDelete(nullptr);
         },
-        "audio_afe", kProcessingTaskStackSize, this, 4, processing_task_stack_,
+        "audio_afe", kProcessingTaskStackSize, this, 11, processing_task_stack_,
         processing_task_buffer_);
+#endif
     if (processing_task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -450,7 +465,9 @@ void AfeAudioEngine::ProcessingTask() {
             ApplyAfeControls();
         }
         const uint32_t generation = control_generation_.load();
-        auto* result = afe_iface_->fetch_with_delay(afe_data_, portMAX_DELAY);
+        // 使用有限超时（200ms），避免状态切换瞬间停喂数据时永久阻塞在 fetch_with_delay，
+        // 确保 pending 的 reset_buffer 与 WakeNet/AEC 开关能及时生效。
+        auto* result = afe_iface_->fetch_with_delay(afe_data_, pdMS_TO_TICKS(200));
         if (generation != control_generation_.load() ||
             (xEventGroupGetBits(event_group_) & kAfeActive) == 0) {
             // A disable/re-enable may make an old blocked fetch return after the
@@ -458,10 +475,8 @@ void AfeAudioEngine::ProcessingTask() {
             ApplyPendingReset();
             continue;
         }
-        if (result == nullptr || result->ret_value == ESP_FAIL) {
-            if (result != nullptr) {
-                ESP_LOGW(TAG, "AFE fetch failed: %d", result->ret_value);
-            }
+        if (result == nullptr || result->ret_value == ESP_FAIL ||
+            result->ret_value == ESP_ERR_TIMEOUT) {
             continue;
         }
 
@@ -568,7 +583,18 @@ void AfeAudioEngine::EncodeWakeWordData() {
     }
 
     const size_t stack_size = 4096 * 6;
-    wake_word_opus_.clear();
+    // 防止上次失败唤醒的静态编码任务尚未退出时重入踩栈
+    for (int wait_ms = 0; wake_word_encode_running_.load() && wait_ms < 500; wait_ms += 5) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (wake_word_encode_running_.exchange(true)) {
+        ESP_LOGW(TAG, "Previous wake-word encode task still running; skipping duplicate encode");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_opus_.clear();
+    }
     if (wake_word_encode_task_stack_ == nullptr) {
         wake_word_encode_task_stack_ =
             static_cast<StackType_t*>(heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM));
@@ -596,6 +622,7 @@ void AfeAudioEngine::EncodeWakeWordData() {
                     engine->wake_word_opus_.emplace_back();
                     engine->wake_word_cv_.notify_all();
                 }
+                engine->wake_word_encode_running_.store(false);
                 vTaskDelete(nullptr);
                 return;
             }
@@ -643,10 +670,17 @@ void AfeAudioEngine::EncodeWakeWordData() {
                 engine->wake_word_opus_.emplace_back();
                 engine->wake_word_cv_.notify_all();
             }
+            engine->wake_word_encode_running_.store(false);
             vTaskDelete(nullptr);
         },
-        "encode_wake_word", stack_size, this, 2, wake_word_encode_task_stack_,
+        "encode_wake_word", stack_size, this, 12, wake_word_encode_task_stack_,
         wake_word_encode_task_buffer_);
+    if (wake_word_encode_task_ == nullptr) {
+        wake_word_encode_running_.store(false);
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_opus_.emplace_back();
+        wake_word_cv_.notify_all();
+    }
 }
 
 bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {

@@ -13,6 +13,7 @@
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
@@ -109,6 +110,11 @@ void PrimeAudioUplink(Protocol* protocol) {
     }
 }
 
+bool IsOpenAudioChannelInFlight() {
+    std::lock_guard<std::mutex> lock(g_open_audio_mutex);
+    return g_open_audio_in_flight;
+}
+
 void FinishOpenAudioChannel(OpenChannelJob* job, bool ok) {
     bool dispatch = false;
     bool do_reset = false;
@@ -160,19 +166,34 @@ void BeginOpenAudioChannel(Application* app, Protocol* protocol,
     }
 
     auto* job = new OpenChannelJob{app, protocol, token, std::move(completion)};
-    if (xTaskCreate(
-            [](void* arg) {
-                auto* open_job = static_cast<OpenChannelJob*>(arg);
-                bool opened = false;
-                if (open_job->protocol != nullptr) {
-                    opened = open_job->protocol->OpenAudioChannel();
-                }
-                open_job->app->Schedule(
-                    [open_job, opened]() { FinishOpenAudioChannel(open_job, opened); });
-                vTaskDelete(NULL);
-            },
-            "open_audio", 4096 * 2, job, 2, nullptr) != pdPASS) {
-        ESP_LOGE("Application", "Failed to create audio channel open task");
+    auto open_audio_fn = [](void* arg) {
+        auto* open_job = static_cast<OpenChannelJob*>(arg);
+        bool opened = false;
+        if (open_job->protocol != nullptr) {
+            opened = open_job->protocol->OpenAudioChannel();
+        }
+        open_job->app->Schedule([open_job, opened]() { FinishOpenAudioChannel(open_job, opened); });
+        vTaskDelete(NULL);
+    };
+    BaseType_t created = xTaskCreate(open_audio_fn, "open_audio", 6144, job, 2, nullptr);
+#if CONFIG_SPIRAM
+    if (created != pdPASS) {
+        // OpenAudioChannel 仅做只读 NVS 查询与网络建连，不写 Flash；内部 SRAM 碎片化时回退 PSRAM
+        // 栈， 避免播放 HTTPS 音乐期间唤醒「你好小智」因 6KB 连续内部 SRAM 不足而静默失败。
+        ESP_LOGW("Application",
+                 "Internal SRAM tight for open_audio (free_int=%u, largest_int=%u); falling back "
+                 "to PSRAM stack",
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+        created = xTaskCreateWithCaps(open_audio_fn, "open_audio", 8192, job, 2, nullptr,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+#endif
+    if (created != pdPASS) {
+        ESP_LOGE("Application",
+                 "Failed to create audio channel open task (free_int=%u, largest_int=%u)",
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
         FinishOpenAudioChannel(job, false);
     }
 }
@@ -456,9 +477,39 @@ void Application::Run() {
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
+            // 状态机与唤醒词健康自检（1Hz）：
+            // 1) Connecting 超过 15 秒仍未收到 tts:start 或切入 Listening
+            // 时主动复位，避免永久卡死； 2) Idle/Speaking
+            // 下若唤醒位因边界竞态被清掉，自动恢复，杜绝“一直待命却唤不醒”。
+            const DeviceState current_state = GetDeviceState();
+            if (current_state == kDeviceStateConnecting && clock_ticks_ >= 15 &&
+                !IsOpenAudioChannelInFlight()) {
+                ESP_LOGW(TAG, "Connecting timed out (%d s); resetting channel to idle",
+                         clock_ticks_);
+                if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                    protocol_->CloseAudioChannel();
+                }
+                SetDeviceState(kDeviceStateIdle);
+            } else if (current_state == kDeviceStateIdle && clock_ticks_ >= 2 &&
+                       audio_service_.IsAfeWakeWord() && !audio_service_.IsWakeWordRunning()) {
+                ESP_LOGW(TAG, "Wake word unexpectedly off in idle; re-enabling");
+                audio_service_.EnableWakeWordDetection(true);
+            } else if (current_state == kDeviceStateSpeaking &&
+                       listening_mode_ != kListeningModeRealtime && clock_ticks_ >= 2 &&
+                       audio_service_.IsAfeWakeWord() && !audio_service_.IsWakeWordRunning()) {
+                ESP_LOGW(TAG, "Wake word unexpectedly off in speaking; re-enabling");
+                audio_service_.EnableWakeWordDetection(true);
+            }
+
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
                 SystemInfo::PrintHeapStats();
+                ESP_LOGI(
+                    TAG, "Health: state=%d wake=%d voice=%d in=%lu largest_int=%u",
+                    static_cast<int>(current_state), audio_service_.IsWakeWordRunning() ? 1 : 0,
+                    audio_service_.IsAudioProcessorRunning() ? 1 : 0,
+                    static_cast<unsigned long>(audio_service_.GetInputCount()),
+                    static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
                 // SystemInfo::PrintTaskList();
                 // SystemInfo::PrintTaskCpuUsage(pdMS_TO_TICKS(1000));
             }
@@ -748,7 +799,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        if (GetDeviceState() == kDeviceStateSpeaking && !aborted_) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -1084,6 +1135,7 @@ bool Application::PromptVoice(const std::string& text, bool listen_after_reply) 
                      static_cast<int>(state));
             return;
         }
+        bool interrupted_active_session = false;
         if (state == kDeviceStateSpeaking) {
             if (!listen_after_reply) {
                 ESP_LOGI(TAG, "Skip non-urgent voice prompt while speaking");
@@ -1092,17 +1144,18 @@ bool Application::PromptVoice(const std::string& text, bool listen_after_reply) 
             AbortSpeaking(kAbortReasonNone);
             while (audio_service_.PopPacketFromSendQueue()) {
             }
-            // 先切回 Idle，避免旧播报迟到的 tts:stop 把状态误切进 Listening 并抢占本次主动提醒。
+            interrupted_active_session = true;
             SetDeviceState(kDeviceStateIdle);
         } else if (state == kDeviceStateListening) {
             // 严禁调用 SendStopListening()（那会把环境杂音当成用户说话提交给 ASR）；
-            // 改用 abort 丢弃静默缓冲并切回 Idle，再发送主动触发词。
+            // 改用 abort 丢弃静默缓冲并关闭旧通道，再开干净会话发送主动触发词。
             audio_service_.EnableVoiceProcessing(false);
             while (audio_service_.PopPacketFromSendQueue()) {
             }
             if (protocol_->IsAudioChannelOpened()) {
                 protocol_->SendAbortSpeaking(kAbortReasonNone);
             }
+            interrupted_active_session = true;
             SetDeviceState(kDeviceStateIdle);
         }
         listening_mode_ = listen_after_reply ? GetDefaultListeningMode() : kListeningModeManualStop;
@@ -1117,37 +1170,53 @@ bool Application::PromptVoice(const std::string& text, bool listen_after_reply) 
                      static_cast<unsigned>(escaped.size()), static_cast<int>(GetDeviceState()));
             protocol_->SendWakeWordDetected(escaped);
         };
-        if (protocol_->IsAudioChannelOpened()) {
-            send_prompt();
-            return;
-        }
-        if (GetDeviceState() != kDeviceStateIdle) {
-            SetDeviceState(kDeviceStateIdle);
-        }
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
-        if (!SetDeviceState(kDeviceStateConnecting)) {
-            ESP_LOGW(TAG, "PromptVoice failed to enter connecting (state=%d)",
-                     static_cast<int>(GetDeviceState()));
-            return;
-        }
-        Schedule([this, send_prompt]() {
+        auto open_fresh_channel_and_send = [this, send_prompt]() {
             if (protocol_ == nullptr) {
                 SetDeviceState(kDeviceStateIdle);
                 return;
             }
-            Protocol* protocol = protocol_.get();
-            BeginOpenAudioChannel(this, protocol, [this, protocol, send_prompt](bool ok) {
-                if (!ok || GetDeviceState() != kDeviceStateConnecting ||
-                    !protocol->IsAudioChannelOpened()) {
-                    ESP_LOGW(TAG, "PromptVoice channel open failed (ok=%d, state=%d, opened=%d)",
-                             ok, static_cast<int>(GetDeviceState()),
-                             protocol != nullptr && protocol->IsAudioChannelOpened());
+            if (GetDeviceState() != kDeviceStateIdle) {
+                SetDeviceState(kDeviceStateIdle);
+            }
+            Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+            if (!SetDeviceState(kDeviceStateConnecting)) {
+                ESP_LOGW(TAG, "PromptVoice failed to enter connecting (state=%d)",
+                         static_cast<int>(GetDeviceState()));
+                return;
+            }
+            Schedule([this, send_prompt]() {
+                if (protocol_ == nullptr) {
                     SetDeviceState(kDeviceStateIdle);
                     return;
                 }
-                send_prompt();
+                Protocol* protocol = protocol_.get();
+                BeginOpenAudioChannel(this, protocol, [this, protocol, send_prompt](bool ok) {
+                    if (!ok || GetDeviceState() != kDeviceStateConnecting ||
+                        !protocol->IsAudioChannelOpened()) {
+                        ESP_LOGW(TAG,
+                                 "PromptVoice channel open failed (ok=%d, state=%d, opened=%d)", ok,
+                                 static_cast<int>(GetDeviceState()),
+                                 protocol != nullptr && protocol->IsAudioChannelOpened());
+                        SetDeviceState(kDeviceStateIdle);
+                        return;
+                    }
+                    send_prompt();
+                });
             });
-        });
+        };
+        if (interrupted_active_session && protocol_->IsAudioChannelOpened()) {
+            // 中断了正在进行的对话（例如灵感盲盒播报时计时器到点）：
+            // 不能在同一毫秒内把 abort 和新 listen/detect 塞进同一条刚 abort 的旧会话，
+            // 必须先干净关闭旧通道，再按 FIFO 排在 OnAudioChannelClosed 之后开新通道。
+            protocol_->CloseAudioChannel();
+            Schedule(std::move(open_fresh_channel_and_send));
+            return;
+        }
+        if (protocol_->IsAudioChannelOpened()) {
+            send_prompt();
+            return;
+        }
+        open_fresh_channel_and_send();
     });
     return true;
 }
@@ -1336,9 +1405,32 @@ void Application::HandleWakeWordDetectedEvent() {
             play_popup_on_listening_ = true;
             SetListeningMode(GetDefaultListeningMode());
         }
+    } else if (state == kDeviceStateConnecting) {
+        // 连接/等待主动播报期间触发唤醒：AfeAudioEngine 触发瞬间已清空唤醒位，
+        // 必须主动取消当前连接并切回 Idle 后重新响应，避免唤醒检测被永久关闭。
+        ESP_LOGW(TAG, "Wake word detected during connecting; resetting to idle");
+        const bool open_in_flight = IsOpenAudioChannelInFlight();
+        if (!open_in_flight && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+        SetDeviceState(kDeviceStateIdle);
+        if (!open_in_flight) {
+            Schedule([this, wake_word]() {
+                if (GetDeviceState() == kDeviceStateIdle) {
+                    BeginWakeWordInvoke(wake_word);
+                }
+            });
+        } else {
+            audio_service_.EnableWakeWordDetection(true);
+        }
     } else if (state == kDeviceStateActivating) {
         // Restart the activation check if the wake word is detected during activation
         SetDeviceState(kDeviceStateIdle);
+    } else if (state != kDeviceStateWifiConfiguring && state != kDeviceStateUpgrading &&
+               state != kDeviceStateAudioTesting) {
+        ESP_LOGW(TAG, "Wake word detected in unexpected state=%d; restoring wake word detection",
+                 static_cast<int>(state));
+        audio_service_.EnableWakeWordDetection(true);
     }
 }
 
@@ -1664,6 +1756,9 @@ void Application::Schedule(std::function<void()>&& callback) {
 void Application::AbortSpeaking(AbortReason reason) {
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
+    // 立刻清空待解码/待播放队列，确保打断语音播报时瞬间静音并立即进入聆听，
+    // 而不是继续播完缓冲区里残留的 1~3 秒旧语音。
+    audio_service_.ResetDecoder();
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
     }

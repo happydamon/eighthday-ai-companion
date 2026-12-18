@@ -13,8 +13,8 @@
 #include "board.h"
 
 #if CONFIG_SPIRAM
-// 24kHz 输出下 6*240 仅 60ms（刚好 1 帧 Opus），扩到 10*240=100ms 减少 I2S DMA 欠载卡顿。
-#define AUDIO_CODEC_DMA_DESC_NUM 10
+// 24kHz 输出下 12*240 = 120ms 硬件 I2S DMA 缓冲，吸收切页重绘与短暂 NVS 写盘抖动。
+#define AUDIO_CODEC_DMA_DESC_NUM 12
 #else
 #define AUDIO_CODEC_DMA_DESC_NUM 6
 #endif

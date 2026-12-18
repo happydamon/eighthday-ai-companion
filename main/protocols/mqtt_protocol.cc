@@ -5,7 +5,13 @@
 
 #include <esp_log.h>
 #include <esp_random.h>
+#ifdef CONFIG_ESP_WIFI_ENABLED
+#include <esp_wifi.h>
+#include <wifi_manager.h>
+#endif
 #include <arpa/inet.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <netdb.h>
 #include <algorithm>
 #include <charconv>
@@ -216,12 +222,16 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
         broker_address = endpoint;
     }
     ESP_LOGI(TAG, "Connecting to endpoint %s:%d", broker_address.c_str(), broker_port);
+    static int s_consecutive_wifi_failures = 0;
+    static int64_t s_last_wifi_kick_us = 0;
+    bool dns_failed = false;
     if (Board::GetInstance().GetBoardType() == "wifi") {
         struct hostent* server = gethostbyname(broker_address.c_str());
         if (server != nullptr && server->h_addr != nullptr) {
             ESP_LOGI(TAG, "Resolved MQTT host %s -> %s", broker_address.c_str(),
                      inet_ntoa(*reinterpret_cast<struct in_addr*>(server->h_addr)));
         } else {
+            dns_failed = true;
             ESP_LOGW(TAG, "Failed to resolve MQTT host %s", broker_address.c_str());
         }
     }
@@ -230,9 +240,27 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
         ESP_LOGE(TAG, "Failed to connect to endpoint: %s", connected.error().ToString().c_str());
         SetError(Lang::Strings::SERVER_NOT_CONNECTED,
                  broker_address + ":" + std::to_string(broker_port));
+#ifdef CONFIG_ESP_WIFI_ENABLED
+        if (Board::GetInstance().GetBoardType() == "wifi" &&
+            WifiManager::GetInstance().IsConnected() &&
+            Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
+            ++s_consecutive_wifi_failures;
+            const int64_t now_us = esp_timer_get_time();
+            if ((dns_failed || s_consecutive_wifi_failures >= 2) &&
+                (s_last_wifi_kick_us == 0 || (now_us - s_last_wifi_kick_us) >= 90000000LL)) {
+                s_last_wifi_kick_us = now_us;
+                s_consecutive_wifi_failures = 0;
+                ESP_LOGW(TAG,
+                         "Detected zombie Wi-Fi link (connected but DNS/MQTT unreachable); "
+                         "triggering clean Wi-Fi re-association");
+                esp_wifi_disconnect();
+            }
+        }
+#endif
         return false;
     }
 
+    s_consecutive_wifi_failures = 0;
     ESP_LOGI(TAG, "Connected to endpoint");
     return true;
 }
@@ -378,6 +406,12 @@ bool MqttProtocol::OpenAudioChannel() {
         probe = probe_channel_;
     }
     udp->OnMessage([this, generation, probe](const std::string& data) {
+        // esp-ml307 的 udp_receive 默认创建在优先级 1，极易在触摸/切页时被 LVGL 饿死导致
+        // LWIP UDP 邮箱溢出丢包。在接收线程内自动提权到 16（低于 LWIP=18，高于所有音频与 UI
+        // 任务）。
+        if (uxTaskPriorityGet(nullptr) < 16) {
+            vTaskPrioritySet(nullptr, 16);
+        }
         // Record/claim PONG reception before any channel-lock wait. ReceivePong
         // checks the captured channel identity under that lock, including after
         // close/reopen, so the audio generation gate must not precede it.
@@ -771,8 +805,7 @@ void MqttProtocol::ProcessPending() {
     // Wi-Fi 恢复/重连定时器只置请求位，真正的重连放到主任务的这里执行：
     // 不等待 60 秒定时器，也不会在定时器回调里操作已删除的对象。
     if (mqtt_protocol::g_immediate_reconnect.exchange(false)) {
-        if (alive_ && *alive_ &&
-            Application::GetInstance().GetDeviceState() == kDeviceStateIdle &&
+        if (alive_ && *alive_ && Application::GetInstance().GetDeviceState() == kDeviceStateIdle &&
             (mqtt_ == nullptr || !mqtt_->IsConnected())) {
             ESP_LOGI(TAG, "Network recovered, reconnecting MQTT immediately");
             StartMqttClient(false);

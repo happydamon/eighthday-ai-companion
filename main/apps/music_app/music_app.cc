@@ -182,6 +182,16 @@ MusicApp::~MusicApp() {
 #endif
         pipe_buf_ = nullptr;
     }
+#ifdef ESP_PLATFORM
+    if (player_task_stack_ != nullptr) {
+        heap_caps_free(player_task_stack_);
+        player_task_stack_ = nullptr;
+    }
+    if (player_task_buffer_ != nullptr) {
+        heap_caps_free(player_task_buffer_);
+        player_task_buffer_ = nullptr;
+    }
+#endif
 }
 
 void MusicApp::EnsureReady() { Initialize(); }
@@ -227,16 +237,31 @@ void MusicApp::Initialize() {
         }
         return xTaskCreate(fn, name, fallback_bytes, arg, prio, handle) == pdPASS;
     };
-    auto create_player_task = [](TaskFunction_t fn, const char* name, UBaseType_t prio, void* arg,
-                                 TaskHandle_t* handle) -> bool {
-        if (xTaskCreatePinnedToCore(fn, name, 24 * 1024, arg, prio, handle, 1) == pdPASS) {
-            ESP_LOGI(kTag, "music_play 已创建（24KB 内部 SRAM 栈，Core 1，prio=%u）",
-                     static_cast<unsigned>(prio));
-            return true;
+    auto create_player_task = [this](TaskFunction_t fn, const char* name, UBaseType_t prio,
+                                     void* arg, TaskHandle_t* handle) -> bool {
+        /* 音乐播放线程不执行 Flash/NVS 写操作，32KB 栈放到 Octal PSRAM 并固定在 Core 1，
+         * 永久释放 24KB 内部 SRAM，避免播放 HTTPS 音乐期间内部 SRAM 见底导致无法唤醒小智。 */
+        constexpr size_t kPlayerStackBytes = 32 * 1024;
+        if (player_task_stack_ == nullptr) {
+            player_task_stack_ = static_cast<StackType_t*>(
+                heap_caps_malloc(kPlayerStackBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         }
-        if (xTaskCreateWithCaps(fn, name, 32 * 1024, arg, prio, handle,
-                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
-            ESP_LOGW(kTag, "music_play 内部 SRAM 不足，回退 32KB PSRAM 栈");
+        if (player_task_buffer_ == nullptr) {
+            player_task_buffer_ = static_cast<StaticTask_t*>(
+                heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+        if (player_task_stack_ != nullptr && player_task_buffer_ != nullptr) {
+            TaskHandle_t created = xTaskCreateStaticPinnedToCore(
+                fn, name, kPlayerStackBytes, arg, prio, player_task_stack_, player_task_buffer_, 1);
+            if (created != nullptr) {
+                *handle = created;
+                ESP_LOGI(kTag, "music_play 已创建（32KB PSRAM 栈，Core 1，prio=%u）",
+                         static_cast<unsigned>(prio));
+                return true;
+            }
+        }
+        if (xTaskCreatePinnedToCore(fn, name, 24 * 1024, arg, prio, handle, 1) == pdPASS) {
+            ESP_LOGW(kTag, "music_play PSRAM 栈不可用，回退 24KB 内部 SRAM 栈");
             return true;
         }
         return false;
@@ -313,7 +338,7 @@ void MusicApp::Initialize() {
             std::lock_guard<std::mutex> lock(mutex_);
             ++active_tasks_;
         }
-        if (create_psram_task(download_entry, "music_dl", 12 * 1024, 10 * 1024, 1, this, &handle)) {
+        if (create_psram_task(download_entry, "music_dl", 12 * 1024, 10 * 1024, 6, this, &handle)) {
             std::lock_guard<std::mutex> lock(mutex_);
             download_task_ = handle;
         } else {
@@ -328,7 +353,7 @@ void MusicApp::Initialize() {
             std::lock_guard<std::mutex> lock(mutex_);
             ++active_tasks_;
         }
-        if (create_player_task(player_entry, "music_play", 2, this, &handle)) {
+        if (create_player_task(player_entry, "music_play", 11, this, &handle)) {
             std::lock_guard<std::mutex> lock(mutex_);
             player_task_ = handle;
         } else {
@@ -494,15 +519,20 @@ void MusicApp::DuckForAlert(int duration_ms) {
     }
     const long long now = SteadyNowMs();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!ducked_ && status_ != Status::kPlaying) {
+    if (!ducked_ && status_ != Status::kPlaying && status_ != Status::kBuffering) {
         return;
     }
     ducked_ = true;
     duck_until_ms_ = std::max(duck_until_ms_, now + duration_ms);
-    if (status_ == Status::kPlaying) {
+    if (status_ == Status::kPlaying || status_ == Status::kBuffering) {
         paused_ = true;
         SetStatusLocked(Status::kPaused);
     }
+    {
+        std::lock_guard<std::mutex> plock(pipe_mtx_);
+        pipe_paused_ = true;
+    }
+    pipe_cv_.notify_all();
     state_cv_.notify_all();
 }
 
@@ -511,12 +541,97 @@ void MusicApp::EndDuck() {
     if (ducked_) {
         ducked_ = false;
         duck_until_ms_ = 0;
-        if (status_ == Status::kPaused) {
+        if (!voice_suspended_ && status_ == Status::kPaused) {
             paused_ = false;
             SetStatusLocked(Status::kPlaying);
+            {
+                std::lock_guard<std::mutex> plock(pipe_mtx_);
+                pipe_paused_ = false;
+            }
+            pipe_cv_.notify_all();
         }
         state_cv_.notify_all();
     }
+}
+
+void MusicApp::SaveResumeAndCloseStreamLocked(bool for_voice) {
+    const std::string url =
+        !active_url_.empty()
+            ? active_url_
+            : ((current_index_ >= 0 && static_cast<size_t>(current_index_) < tracks_.size())
+                   ? tracks_[static_cast<size_t>(current_index_)].url
+                   : std::string());
+    voice_resume_index_ = active_index_ >= 0 ? active_index_ : current_index_;
+    voice_resume_url_ = url;
+    voice_resume_direct_url_ = active_direct_url_;
+    voice_resume_offset_ = stream_byte_offset_;
+    voice_resume_position_ms_ = position_ms_;
+    voice_resume_duration_ms_ = duration_ms_;
+    voice_resume_pending_ = for_voice && !voice_resume_url_.empty();
+    voice_suspended_ = for_voice;
+    ducked_ = false;
+    duck_until_ms_ = 0;
+    paused_ = true;
+    // 立刻关闭当前音乐 HTTP/TLS 连接，释放 LWIP socket、ssl_receive 线程与 Wi-Fi RX 缓冲，
+    // 避免暂停或语音挂起中的 TCP 流占满 Wi-Fi 缓冲、拖慢学写字/界面或造成小智语音卡顿。
+    ++gen_;
+    has_request_ = false;
+    stop_requested_ = true;
+    request_.url.clear();
+    SetStatusLocked(Status::kPaused);
+    {
+        std::lock_guard<std::mutex> plock(pipe_mtx_);
+        pipe_aborted_ = true;
+        pipe_paused_ = false;
+        pipe_skip_bytes_ = 0;
+    }
+    pipe_cv_.notify_all();
+    player_cv_.notify_all();
+    state_cv_.notify_all();
+}
+
+void MusicApp::SuspendForVoice() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (status_ == Status::kPlaying || status_ == Status::kBuffering ||
+        (status_ == Status::kPaused && ducked_)) {
+        SaveResumeAndCloseStreamLocked(true);
+        ESP_LOGI(kTag,
+                 "语音交互开始：已释放音乐连接并记录断点（offset=%llu, pos=%dms，结束后自动续播）",
+                 static_cast<unsigned long long>(voice_resume_offset_), voice_resume_position_ms_);
+    }
+}
+
+void MusicApp::ResumeAfterVoice() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!voice_resume_pending_) {
+        voice_suspended_ = false;
+        return;
+    }
+    voice_resume_pending_ = false;
+    voice_suspended_ = false;
+    ducked_ = false;
+    duck_until_ms_ = 0;
+    if (status_ == Status::kPaused && !voice_resume_url_.empty()) {
+        const int idx = voice_resume_index_ >= 0 ? voice_resume_index_ : current_index_;
+        const std::string url = voice_resume_url_;
+        const bool direct = voice_resume_direct_url_;
+        const uint64_t offset = voice_resume_offset_;
+        const int pos_ms = voice_resume_position_ms_;
+        const int dur_ms = voice_resume_duration_ms_;
+        current_index_ = idx;
+        position_ms_ = pos_ms;
+        if (dur_ms > 0) {
+            duration_ms_ = dur_ms;
+        }
+        ESP_LOGI(kTag, "语音交互结束：按断点自动恢复音乐（offset=%llu, pos=%dms）",
+                 static_cast<unsigned long long>(offset), pos_ms);
+        SubmitPlayLocked(idx, url, direct, offset, pos_ms, dur_ms);
+    }
+}
+
+bool MusicApp::HasVoiceResumePending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return voice_resume_pending_;
 }
 
 int MusicApp::Volume() const {
@@ -850,26 +965,67 @@ void MusicApp::Previous() {
 
 void MusicApp::Pause() {
     std::lock_guard<std::mutex> lock(mutex_);
+    // 即便当前正处于语音挂起或提醒避让导致的 kPaused，用户显式要求暂停也必须清掉自动恢复标记。
+    if (status_ == Status::kPaused && (ducked_ || voice_suspended_ || voice_resume_pending_)) {
+        if (stream_active_) {
+            SaveResumeAndCloseStreamLocked(false);
+        } else {
+            ducked_ = false;
+            voice_suspended_ = false;
+            voice_resume_pending_ = false;
+            duck_until_ms_ = 0;
+            paused_ = true;
+            state_cv_.notify_all();
+        }
+        return;
+    }
     if (status_ != Status::kPlaying && status_ != Status::kBuffering) {
         return;
     }
-    paused_ = true;
-    ducked_ = false;
-    duck_until_ms_ = 0;
-    SetStatusLocked(Status::kPaused);
-    state_cv_.notify_all();
+    SaveResumeAndCloseStreamLocked(false);
+    ESP_LOGI(kTag, "音乐已暂停并释放连接（offset=%llu, pos=%dms，点播放将从断点续播）",
+             static_cast<unsigned long long>(voice_resume_offset_), voice_resume_position_ms_);
 }
 
 void MusicApp::Resume() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (status_ != Status::kPaused) {
-        return;
+    std::function<void()> on_play_requested;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (status_ != Status::kPaused) {
+            return;
+        }
+        paused_ = false;
+        ducked_ = false;
+        voice_suspended_ = false;
+        voice_resume_pending_ = false;
+        duck_until_ms_ = 0;
+        on_play_requested = backend_.on_play_requested;
+        if (!stream_active_ && !voice_resume_url_.empty()) {
+            const int idx = voice_resume_index_ >= 0 ? voice_resume_index_ : current_index_;
+            const std::string url = voice_resume_url_;
+            const bool direct = voice_resume_direct_url_;
+            const uint64_t offset = voice_resume_offset_;
+            const int pos_ms = voice_resume_position_ms_;
+            const int dur_ms = voice_resume_duration_ms_;
+            current_index_ = idx;
+            position_ms_ = pos_ms;
+            if (dur_ms > 0) {
+                duration_ms_ = dur_ms;
+            }
+            SubmitPlayLocked(idx, url, direct, offset, pos_ms, dur_ms);
+        } else {
+            SetStatusLocked(Status::kPlaying);
+            {
+                std::lock_guard<std::mutex> plock(pipe_mtx_);
+                pipe_paused_ = false;
+            }
+            pipe_cv_.notify_all();
+            state_cv_.notify_all();
+        }
     }
-    paused_ = false;
-    ducked_ = false;
-    duck_until_ms_ = 0;
-    SetStatusLocked(Status::kPlaying);
-    state_cv_.notify_all();
+    if (on_play_requested) {
+        on_play_requested();
+    }
 }
 
 void MusicApp::Toggle() {
@@ -879,15 +1035,40 @@ void MusicApp::Toggle() {
     std::string query;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (status_ == Status::kPlaying) {
-            paused_ = true;
-            SetStatusLocked(Status::kPaused);
-            state_cv_.notify_all();
+        if (status_ == Status::kPlaying || status_ == Status::kBuffering) {
+            SaveResumeAndCloseStreamLocked(false);
+            ESP_LOGI(kTag, "音乐已暂停并释放连接（offset=%llu, pos=%dms）",
+                     static_cast<unsigned long long>(voice_resume_offset_),
+                     voice_resume_position_ms_);
             return;
         }
         if (status_ == Status::kPaused) {
             paused_ = false;
+            ducked_ = false;
+            voice_suspended_ = false;
+            voice_resume_pending_ = false;
+            duck_until_ms_ = 0;
+            if (!stream_active_ && !voice_resume_url_.empty()) {
+                const int idx = voice_resume_index_ >= 0 ? voice_resume_index_ : current_index_;
+                const std::string url = voice_resume_url_;
+                const bool direct = voice_resume_direct_url_;
+                const uint64_t offset = voice_resume_offset_;
+                const int pos_ms = voice_resume_position_ms_;
+                const int dur_ms = voice_resume_duration_ms_;
+                current_index_ = idx;
+                position_ms_ = pos_ms;
+                if (dur_ms > 0) {
+                    duration_ms_ = dur_ms;
+                }
+                SubmitPlayLocked(idx, url, direct, offset, pos_ms, dur_ms);
+                return;
+            }
             SetStatusLocked(Status::kPlaying);
+            {
+                std::lock_guard<std::mutex> plock(pipe_mtx_);
+                pipe_paused_ = false;
+            }
+            pipe_cv_.notify_all();
             state_cv_.notify_all();
             return;
         }
@@ -930,15 +1111,33 @@ void MusicApp::SetErrorLocked(ErrorCode code, const std::string& message) {
     ESP_LOGW(kTag, "音乐错误: %s", message.c_str());
 }
 
-void MusicApp::SubmitPlayLocked(int index, const std::string& url, bool direct_url) {
+void MusicApp::SubmitPlayLocked(int index, const std::string& url, bool direct_url,
+                                uint64_t start_offset, int start_position_ms,
+                                int saved_duration_ms) {
     ++gen_;
     request_.url = url;
     request_.gen = gen_;
     request_.index = index;
     request_.direct_url = direct_url;
+    request_.start_offset = start_offset;
+    request_.start_position_ms = start_position_ms;
+    request_.saved_duration_ms = saved_duration_ms;
+    active_index_ = index;
+    active_url_ = url;
+    active_direct_url_ = direct_url;
+    stream_byte_offset_ = start_offset;
     has_request_ = true;
     stop_requested_ = false;
     paused_ = false;
+    ducked_ = false;
+    voice_suspended_ = false;
+    voice_resume_pending_ = false;
+    duck_until_ms_ = 0;
+    {
+        std::lock_guard<std::mutex> plock(pipe_mtx_);
+        pipe_paused_ = false;
+    }
+    pipe_cv_.notify_all();
     SetStatusLocked(Status::kBuffering);
     player_cv_.notify_all();
 }
@@ -948,8 +1147,17 @@ void MusicApp::CancelPlaybackLocked() {
     has_request_ = false;
     stop_requested_ = true;
     paused_ = false;
-    // 显式取消/切歌时结束避让，避免旧的 duck 线程在新曲目上恢复播放。
+    // 显式取消/切歌时结束避让与语音挂起，避免旧会话在新曲目上误恢复。
     ducked_ = false;
+    voice_suspended_ = false;
+    voice_resume_pending_ = false;
+    voice_resume_url_.clear();
+    voice_resume_offset_ = 0;
+    voice_resume_position_ms_ = 0;
+    voice_resume_duration_ms_ = 0;
+    active_url_.clear();
+    active_index_ = -1;
+    stream_byte_offset_ = 0;
     duck_until_ms_ = 0;
     request_.url.clear();
     position_ms_ = 0;
@@ -958,6 +1166,8 @@ void MusicApp::CancelPlaybackLocked() {
     {
         std::lock_guard<std::mutex> plock(pipe_mtx_);
         pipe_aborted_ = true;
+        pipe_paused_ = false;
+        pipe_skip_bytes_ = 0;
     }
     pipe_cv_.notify_all();
 }
@@ -1144,6 +1354,9 @@ void MusicApp::DownloadLoop() {
     std::vector<uint8_t> tmp(static_cast<size_t>(kReadChunkBytes));
     for (;;) {
         std::shared_ptr<StreamReader> reader;
+        uint64_t skip_remaining = 0;
+        uint64_t skip_total = 0;
+        long long skip_start_ms = 0;
         {
             std::unique_lock<std::mutex> lock(pipe_mtx_);
             pipe_cv_.wait(lock, [this] {
@@ -1153,7 +1366,13 @@ void MusicApp::DownloadLoop() {
                 return;
             }
             reader = pipe_reader_;
+            skip_remaining = pipe_skip_bytes_;
+            skip_total = pipe_skip_bytes_;
+            pipe_skip_bytes_ = 0;
             pipe_busy_ = true;
+        }
+        if (skip_total > 0) {
+            skip_start_ms = SteadyNowMs();
         }
 
         bool eof = false;
@@ -1161,8 +1380,14 @@ void MusicApp::DownloadLoop() {
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(pipe_mtx_);
-                pipe_cv_.wait(lock, [this] {
-                    return pipe_shutdown_ || pipe_aborted_ ||
+                pipe_cv_.wait(lock, [this, skip_remaining] {
+                    if (pipe_shutdown_ || pipe_aborted_) {
+                        return true;
+                    }
+                    if (pipe_paused_) {
+                        return false;
+                    }
+                    return skip_remaining > 0 ||
                            (kRingBytes - pipe_count_) >= static_cast<size_t>(kReadChunkBytes);
                 });
                 if (pipe_shutdown_ || pipe_aborted_) {
@@ -1180,15 +1405,31 @@ void MusicApp::DownloadLoop() {
                 break;
             }
 
+            size_t offset = 0;
+            size_t bytes = static_cast<size_t>(n);
+            if (skip_remaining > 0) {
+                const size_t drop = static_cast<size_t>(std::min<uint64_t>(skip_remaining, bytes));
+                skip_remaining -= drop;
+                offset = drop;
+                bytes -= drop;
+                if (skip_remaining == 0) {
+                    ESP_LOGI(kTag, "HTTP 200 快速跳过 %llu 字节完成（耗时 %lldms）",
+                             static_cast<unsigned long long>(skip_total),
+                             SteadyNowMs() - skip_start_ms);
+                }
+                if (bytes == 0) {
+                    continue;
+                }
+            }
+
             std::lock_guard<std::mutex> lock(pipe_mtx_);
             if (pipe_shutdown_ || pipe_aborted_ || pipe_buf_ == nullptr) {
                 break;
             }
-            const size_t bytes = static_cast<size_t>(n);
             const size_t first = std::min<size_t>(bytes, kRingBytes - pipe_tail_);
-            std::memcpy(pipe_buf_ + pipe_tail_, tmp.data(), first);
+            std::memcpy(pipe_buf_ + pipe_tail_, tmp.data() + offset, first);
             if (bytes > first) {
-                std::memcpy(pipe_buf_, tmp.data() + first, bytes - first);
+                std::memcpy(pipe_buf_, tmp.data() + offset + first, bytes - first);
             }
             pipe_tail_ = (pipe_tail_ + bytes) % kRingBytes;
             pipe_count_ += bytes;
@@ -1233,11 +1474,24 @@ void MusicApp::PlayerLoop() {
 }
 
 void MusicApp::PlayStream(const Request& request) {
+    struct ActiveGuard {
+        MusicApp* self;
+        ActiveGuard(MusicApp* s) : self(s) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->stream_active_ = true;
+        }
+        ~ActiveGuard() {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->stream_active_ = false;
+        }
+    } active_guard(this);
+
     Backend backend;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         backend.get_json = backend_.get_json;
         backend.open_stream = backend_.open_stream;
+        backend.open_stream_range = backend_.open_stream_range;
         backend.sink = backend_.sink;
         backend.is_voice_busy = backend_.is_voice_busy;
         backend.on_play_requested = backend_.on_play_requested;
@@ -1292,12 +1546,17 @@ void MusicApp::PlayStream(const Request& request) {
                     return false;
                 }
                 if (paused_) {
-                    if (ducked_) {
+                    if (ducked_ && !voice_suspended_) {
                         const long long now = SteadyNowMs();
                         if (now >= duck_until_ms_) {
                             ducked_ = false;
                             duck_until_ms_ = 0;
                             paused_ = false;
+                            {
+                                std::lock_guard<std::mutex> plock(pipe_mtx_);
+                                pipe_paused_ = false;
+                            }
+                            pipe_cv_.notify_all();
                             SetStatusLocked(Status::kPlaying);
                         } else {
                             const long long wait_ms =
@@ -1308,7 +1567,7 @@ void MusicApp::PlayStream(const Request& request) {
                     } else {
                         state_cv_.wait(lock, [this, &request] {
                             return shutting_down_ || gen_ != request.gen || stop_requested_ ||
-                                   !paused_ || ducked_;
+                                   !paused_ || (ducked_ && !voice_suspended_);
                         });
                         continue;
                     }
@@ -1337,14 +1596,41 @@ void MusicApp::PlayStream(const Request& request) {
     }
 
     std::string error;
-    auto reader = backend.open_stream(request.url, error);
+    std::unique_ptr<StreamReader> reader;
+    if (request.start_offset > 0 && backend.open_stream_range) {
+        reader = backend.open_stream_range(request.url, request.start_offset, error);
+    } else {
+        reader = backend.open_stream(request.url, error);
+    }
     if (!reader) {
         FailOrNext(ErrorCode::kSourceInvalid,
                    "打开音频流失败：" + (error.empty() ? std::string("未知原因") : error));
         return;
     }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shutting_down_ || gen_ != request.gen || stop_requested_) {
+            reader->Close();
+            return;
+        }
+    }
 
     const size_t stream_content_length = reader->ContentLength();
+    const bool want_resume =
+        (request.start_offset > 0 && (reader->IsPartialContent() || stream_content_length == 0 ||
+                                      request.start_offset < stream_content_length));
+    const bool resumed_partial = (want_resume && reader->IsPartialContent());
+    const uint64_t skip_bytes = (want_resume && !resumed_partial) ? request.start_offset : 0;
+    const uint64_t base_byte_offset = want_resume ? request.start_offset : 0;
+    const int base_position_ms = want_resume ? request.start_position_ms : 0;
+    if (want_resume && request.saved_duration_ms > 0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        duration_ms_ = request.saved_duration_ms;
+    }
+    if (skip_bytes > 0) {
+        ESP_LOGI(kTag, "音源返回 HTTP 200（不支持 Range），快速跳过前 %llu 字节从 %dms 续播",
+                 static_cast<unsigned long long>(skip_bytes), base_position_ms);
+    }
 
     Mp3Decoder decoder;
     if (!decoder.Open()) {
@@ -1364,6 +1650,7 @@ void MusicApp::PlayStream(const Request& request) {
         pipe_head_ = 0;
         pipe_tail_ = 0;
         pipe_count_ = 0;
+        pipe_skip_bytes_ = skip_bytes;
         pipe_eof_ = false;
         pipe_error_ = false;
         pipe_aborted_ = false;
@@ -1389,11 +1676,12 @@ void MusicApp::PlayStream(const Request& request) {
     bool sink_open = false;
     int sink_rate = 0;
     int sink_channels = 0;
-    bool id3_checked = false;
+    bool id3_checked = want_resume;
     size_t id3_skip_remaining = 0;
     size_t id3_total_bytes = 0;
     uint64_t decoded_samples_total = 0;
     uint64_t audio_bytes_consumed = 0;
+    uint64_t stream_bytes_consumed = 0;
     uint32_t decoded_frames_total = 0;
     bool eof = false;
     bool read_failed = false;
@@ -1499,6 +1787,7 @@ void MusicApp::PlayStream(const Request& request) {
             perf_dec_ms += (SteadyNowMs() - t_dec0);
             if (consumed > 0) {
                 pending_pos += consumed;
+                stream_bytes_consumed += consumed;
             }
             if (samples <= 0) {
                 if (consumed == 0) {
@@ -1567,18 +1856,22 @@ void MusicApp::PlayStream(const Request& request) {
             std::string playing_notice;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                stream_byte_offset_ = base_byte_offset + id3_total_bytes + stream_bytes_consumed;
                 if (decoder.sample_rate() > 0) {
-                    position_ms_ = static_cast<int>((decoded_samples_total * 1000ULL) /
-                                                    static_cast<uint64_t>(decoder.sample_rate()));
+                    const int decoded_ms =
+                        static_cast<int>((decoded_samples_total * 1000ULL) /
+                                         static_cast<uint64_t>(decoder.sample_rate()));
+                    position_ms_ = base_position_ms + decoded_ms;
                 }
                 if (duration_ms_ <= 0 && current_index_ >= 0 &&
                     static_cast<size_t>(current_index_) < tracks_.size() &&
                     tracks_[static_cast<size_t>(current_index_)].duration_s > 0) {
                     duration_ms_ = tracks_[static_cast<size_t>(current_index_)].duration_s * 1000;
                 }
-                const size_t audio_content_len = stream_content_length > id3_total_bytes
-                                                     ? (stream_content_length - id3_total_bytes)
-                                                     : 0;
+                const size_t audio_content_len =
+                    (!want_resume && stream_content_length > id3_total_bytes)
+                        ? (stream_content_length - id3_total_bytes)
+                        : 0;
                 if (audio_content_len > 0 &&
                     (duration_ms_ <= 0 ||
                      (decoded_frames_total == 40 && current_index_ >= 0 &&
