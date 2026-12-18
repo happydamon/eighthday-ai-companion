@@ -417,6 +417,8 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+    # 星期八第八天界面：汉字笔顺/字典数据打进 assets 分区（与 2.16 一致）
+    set(DEFAULT_ASSETS_EXTRA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/hanzi")
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8_v2)
     set(BOARD_DIR "waveshare/esp32-s3-touch-amoled-1.8-v2")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
@@ -1303,6 +1305,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default
     # pool as a .dram0.bss array (build.py also switches those variants
     # back to CLIB malloc).
+    if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8)
+        # 1.8" 368x448 原生布局适配（仅本板启用，不影响 2.16 等原始板型）
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE EIGHTHDAY_UI_368X448=1)
+    endif()
     if(CONFIG_IDF_TARGET_ESP32S3)
         idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
         if(lvgl_lib)
