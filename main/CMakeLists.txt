@@ -1305,6 +1305,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     # Boards that set CONFIG_SPIRAM=n must not keep the 1MB chip-default
     # pool as a .dram0.bss array (build.py also switches those variants
     # back to CLIB malloc).
+    if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8)
+        # 1.8" 368x448 原生布局适配（仅本板启用，不影响 2.16 等原始板型）
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE EIGHTHDAY_UI_368X448=1)
+    endif()
     if(CONFIG_IDF_TARGET_ESP32S3)
         idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
         if(lvgl_lib)

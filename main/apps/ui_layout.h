@@ -12,6 +12,8 @@
 
 #include <lvgl.h>
 
+#if defined(EIGHTHDAY_UI_368X448) && EIGHTHDAY_UI_368X448
+
 namespace ui_layout {
 constexpr int kDesignW = 480;
 constexpr int kDesignH = 480;
@@ -131,5 +133,19 @@ inline void UiImageSetScale(lv_obj_t* o, uint32_t scale) {
 #define lv_obj_scroll_to_x UiScrollToX
 #define lv_obj_scroll_to_y UiScrollToY
 #define lv_image_set_scale UiImageSetScale
+
+#else  /* 原始 480×480 屏幕（2.16 等）：不做任何布局变换 */
+
+namespace ui_layout {
+inline int Sx(int v) { return v; }
+inline int Sy(int v) { return v; }
+}  // namespace ui_layout
+
+inline void UiRawSetSize(lv_obj_t* o, int w, int h) { lv_obj_set_size(o, w, h); }
+inline void UiRawSetPos(lv_obj_t* o, int x, int y) { lv_obj_set_pos(o, x, y); }
+inline void UiRawSetWidth(lv_obj_t* o, int w) { lv_obj_set_width(o, w); }
+inline void UiRawAlign(lv_obj_t* o, lv_align_t a, int x, int y) { lv_obj_align(o, a, x, y); }
+
+#endif  /* EIGHTHDAY_UI_368X448 */
 
 #endif  // UI_LAYOUT_H
