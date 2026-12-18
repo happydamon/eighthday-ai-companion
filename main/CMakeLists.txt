@@ -417,6 +417,8 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+    # 星期八第八天界面：汉字笔顺/字典数据打进 assets 分区（与 2.16 一致）
+    set(DEFAULT_ASSETS_EXTRA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/hanzi")
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8_v2)
     set(BOARD_DIR "waveshare/esp32-s3-touch-amoled-1.8-v2")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)

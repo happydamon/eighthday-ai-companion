@@ -57,6 +57,8 @@ LV_FONT_DECLARE(font_noto_sans_basic_16_4);
 #endif
 }
 
+#include "ui_layout.h"
+
 /*
  * 480×480 圆角 AMOLED（2.16" CO5300，DISPLAY_CORNER_INSET = 48）桌面智能设备 UI。
  *
@@ -407,16 +409,17 @@ lv_obj_t* MakeGhostButton(lv_obj_t* parent, int w, int h, const char* text, lv_e
 
 /* 返回胶囊：浅明半透薄荷白（无毛玻璃），箭头与文字清晰居中 */
 lv_obj_t* MakeBackButton(lv_obj_t* parent, lv_event_cb_t cb) {
-    lv_obj_t* b = MakeRect(parent, 78, 36, ui_theme::HeaderChipBg(), ui_theme::kRadiusPill,
+    /* 78×36 原生像素（通过设计空间补偿，避免 16px 原生字被缩窄裁切）。 */
+    lv_obj_t* b = MakeRect(parent, 102, 39, ui_theme::HeaderChipBg(), ui_theme::kRadiusPill,
                            ui_theme::HeaderChipOpa());
     lv_obj_set_style_border_width(b, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(b, ui_theme::HeaderChipBorder(), 0);
     lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
     EnableClick(b, cb, nullptr);
     lv_obj_t* icon = MakeIcon20(b, MATERIAL_SYMBOLS_KEYBOARD_ARROW_LEFT, ui_theme::TextPrimary());
-    lv_obj_align(icon, LV_ALIGN_LEFT_MID, 7, 0);
+    lv_obj_align(icon, LV_ALIGN_LEFT_MID, 9, 0);
     lv_obj_t* label = MakeText(b, "返回", ui_theme::TextPrimary(), TextSize::kSmall, true);
-    lv_obj_align(label, LV_ALIGN_RIGHT_MID, -13, 0);
+    lv_obj_align(label, LV_ALIGN_RIGHT_MID, -18, 0);
     return b;
 }
 
@@ -1040,7 +1043,7 @@ void OnHomePagerScrollEnd(lv_event_t* e) {
         return;
     }
     const int sx = lv_obj_get_scroll_x(pager);
-    UpdateHomePagerIndicator(sx >= ui_theme::kScreenW / 2 ? 1 : 0);
+    UpdateHomePagerIndicator(sx >= ui_layout::Sx(ui_theme::kScreenW / 2) ? 1 : 0);
 }
 
 void OnHomePagerToggleClick(lv_event_t*) { ScrollHomeToPage(g_home_page_index == 0 ? 1 : 0, true); }
@@ -1219,7 +1222,7 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_obj_align(clock, LV_ALIGN_TOP_LEFT, 18, 20);
 
     /* 右侧柔和天气内嵌卡（点击进天气页） */
-    lv_obj_t* weather = MakeRect(hero, 152, 66, ui_theme::BgCardCool(), ui_theme::kRadiusInset);
+    lv_obj_t* weather = MakeRect(hero, 172, 66, ui_theme::BgCardCool(), ui_theme::kRadiusInset);
     lv_obj_set_style_border_width(weather, ui_theme::kBorderW, 0);
     lv_obj_set_style_border_color(weather, ui_theme::BorderCard(), 0);
     lv_obj_set_style_border_opa(weather, LV_OPA_COVER, 0);
@@ -1241,13 +1244,13 @@ void CreateHomePage(lv_obj_t* parent) {
 
     g_home_weather_desc =
         MakeText(weather, "点击查看", ui_theme::TextSecondary(), TextSize::kSmall, false);
-    lv_obj_set_width(g_home_weather_desc, 72);
+    lv_obj_set_width(g_home_weather_desc, 96);
     lv_obj_set_style_text_align(g_home_weather_desc, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(g_home_weather_desc, LV_LABEL_LONG_DOT);
     lv_obj_align(g_home_weather_desc, LV_ALIGN_BOTTOM_RIGHT, -10, -8);
 
     /* 票据中间虚线分隔 + 两侧半圆模切缺口（随当前主题渐变 Y 自动插值匹配） */
-    static const lv_point_precise_t kHomeDividerPts[2] = {{12, 0}, {kHeroW - 12, 0}};
+    static const lv_point_precise_t kHomeDividerPts[2] = {{ui_layout::Sx(12), 0}, {ui_layout::Sx(kHeroW - 12), 0}};
     AddTicketDivider(hero, parent, kHeroX, kHeroY, kHeroW, kHeroDividerY,
                      ui_theme::NotchAtY(kHeroY + kHeroDividerY), kHomeDividerPts);
 
@@ -1276,7 +1279,7 @@ void CreateHomePage(lv_obj_t* parent) {
     lv_obj_center(g_home_orb);
 
     g_home_ai_title = MakeText(ai, "小智正在待命", ui_theme::TextPrimary(), TextSize::kBody, false);
-    lv_obj_set_width(g_home_ai_title, 248);
+    lv_obj_set_width(g_home_ai_title, 280);
     lv_label_set_long_mode(g_home_ai_title, LV_LABEL_LONG_DOT);
     lv_obj_align(g_home_ai_title, LV_ALIGN_LEFT_MID, 54, 0);
 
@@ -1475,17 +1478,17 @@ void CreateLauncherPage(lv_obj_t* parent) {
         lv_color_t soft;
     };
     const Item items[6] = {
-        {MATERIAL_SYMBOLS_CHAT_BUBBLE, "AI 对话", "语音与快捷问答", "ai", ui_theme::TileSageFg(),
+        {MATERIAL_SYMBOLS_CHAT_BUBBLE, "AI 对话", "语音问答", "ai", ui_theme::TileSageFg(),
          ui_theme::TileSageBg()},
-        {MATERIAL_SYMBOLS_SCHEDULE, "计时器", "倒计时与任务提醒", "timer",
+        {MATERIAL_SYMBOLS_SCHEDULE, "计时器", "倒计时提醒", "timer",
          ui_theme::TileApricotFg(), ui_theme::TileApricotBg()},
-        {MATERIAL_SYMBOLS_ALARM, "闹钟", "精准定时与重复", "alarm", ui_theme::TileButterFg(),
+        {MATERIAL_SYMBOLS_ALARM, "闹钟", "定时与重复", "alarm", ui_theme::TileButterFg(),
          ui_theme::TileButterBg()},
-        {MATERIAL_SYMBOLS_BRIGHTNESS_6, "天气", "实时与四天预报", "weather", ui_theme::TileMistFg(),
+        {MATERIAL_SYMBOLS_BRIGHTNESS_6, "天气", "实时天气预报", "weather", ui_theme::TileMistFg(),
          ui_theme::TileMistBg()},
-        {MATERIAL_SYMBOLS_MUSIC_NOTE, "在线音乐", "搜索播放与音量", "music", ui_theme::TileMintFg(),
+        {MATERIAL_SYMBOLS_MUSIC_NOTE, "在线音乐", "搜索与播放", "music", ui_theme::TileMintFg(),
          ui_theme::TileMintBg()},
-        {MATERIAL_SYMBOLS_EDIT_SQUARE, "学写字", "笔顺演示与描红", "hanzi",
+        {MATERIAL_SYMBOLS_EDIT_SQUARE, "学写字", "笔顺与描红", "hanzi",
          ui_theme::TileEucalyptusFg(), ui_theme::TileEucalyptusBg()},
     };
     for (int i = 0; i < 6; ++i) {
@@ -1505,12 +1508,12 @@ void CreateLauncherPage(lv_obj_t* parent) {
 
         lv_obj_t* t =
             MakeText(card, items[i].title, ui_theme::TextPrimary(), TextSize::kBody, false);
-        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 68, 18);
+        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 68, 14);
         lv_obj_t* s =
             MakeText(card, items[i].sub, ui_theme::TextSecondary(), TextSize::kSmall, false);
         lv_obj_set_width(s, card_w - 76);
         lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
-        lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 68, -18);
+        lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 68, -10);
     }
 
     /* 底部安全区系统设置入口（左右内缩 64px 避开 48px 物理圆角） */
@@ -2010,7 +2013,7 @@ void CreateTimerPage(lv_obj_t* parent) {
     lv_obj_set_pos(ticket, kCardX, kCardY);
 
     lv_obj_t* arc = lv_arc_create(ticket);
-    lv_obj_set_size(arc, 174, 174);
+    UiRawSetSize(arc, 166, 166);
     lv_obj_align(arc, LV_ALIGN_TOP_MID, 0, 12);
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(arc, 0, LV_PART_MAIN);
@@ -2053,7 +2056,7 @@ void CreateTimerPage(lv_obj_t* parent) {
     lv_label_set_long_mode(g_timer_state, LV_LABEL_LONG_DOT);
     lv_obj_center(g_timer_state);
 
-    static const lv_point_precise_t kTimerDivPts[2] = {{14, 0}, {kCardW - 14, 0}};
+    static const lv_point_precise_t kTimerDivPts[2] = {{ui_layout::Sx(14), 0}, {ui_layout::Sx(kCardW - 14), 0}};
     AddTicketDivider(ticket, parent, kCardX, kCardY, kCardW, kDivY,
                      ui_theme::NotchAtY(kCardY + kDivY), kTimerDivPts);
 
@@ -2073,15 +2076,15 @@ void CreateTimerPage(lv_obj_t* parent) {
         return b;
     };
     lv_obj_t* minus = make_stub_btn("-1分", OnTimerMinus);
-    lv_obj_set_pos(minus, 218, 210);
+    UiRawSetPos(minus, 156, 198);
 
     g_timer_duration = MakeDigits(ticket, "05:00", ui_theme::TextPrimary(), 28);
-    lv_obj_set_width(g_timer_duration, 86);
+    UiRawSetWidth(g_timer_duration, 78);
     lv_obj_set_style_text_align(g_timer_duration, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(g_timer_duration, 282, 212);
+    UiRawSetPos(g_timer_duration, 207, 200);
 
     lv_obj_t* plus = make_stub_btn("+1分", OnTimerPlus);
-    lv_obj_set_pos(plus, 368, 210);
+    UiRawSetPos(plus, 286, 198);
 
     /* 预设时长：4 列齐宽（18..462） */
     for (int i = 0; i < kPresetCount; ++i) {
@@ -2287,7 +2290,7 @@ void AlarmRender() {
         }
     }
 
-    static const lv_point_precise_t kAlarmVDivPts[2] = {{0, 0}, {0, 36}};
+    static const lv_point_precise_t kAlarmVDivPts[2] = {{0, 0}, {0, ui_layout::Sy(36)}};
     constexpr int kRowW = ui_theme::kScreenW - ui_theme::kPagePadX * 2;
 
     for (size_t i = 0; i < alarms.size(); ++i) {
@@ -2506,7 +2509,7 @@ void WeatherRender() {
 
     if (status == WeatherApp::Status::kError) {
         place_text = "获取失败：" + snapshot.error;
-        desc_text = "点右上角重试";
+        desc_text = "点按重试";
         has_error = true;
     } else if (status == WeatherApp::Status::kLoading) {
         place_text = weather.City() + " · 正在更新…";
@@ -2789,7 +2792,7 @@ void CreateWeatherPage(lv_obj_t* parent) {
     constexpr int kDayCardW = 424;
     lv_obj_t* dcard = MakeCard(parent, kDayCardW, 122, ui_theme::kRadiusHero);
     lv_obj_set_pos(dcard, (ui_theme::kScreenW - kDayCardW) / 2, 336);
-    static const lv_point_precise_t kDayRowDivPts[2] = {{14, 0}, {kDayCardW - 14, 0}};
+    static const lv_point_precise_t kDayRowDivPts[2] = {{ui_layout::Sx(14), 0}, {ui_layout::Sx(kDayCardW - 14), 0}};
     for (int i = 0; i < kWeatherDays; ++i) {
         const int y = 7 + i * 28;
         g_weather_day_label[i] =
@@ -3381,7 +3384,7 @@ void HanziSync() {
     SetLabelIfChanged(g_hanzi_current, has_char ? ch.c_str() : "字");
     if (!has_char) {
         SetLabelIfChanged(g_hanzi_pinyin, "待选字");
-        SetLabelIfChanged(g_hanzi_meta, "对小智说「教我写某个字」");
+        SetLabelIfChanged(g_hanzi_meta, "教我写某个字");
     } else {
         SetLabelIfChanged(g_hanzi_pinyin, !view.pinyin.empty() ? view.pinyin.c_str() : "查询中…");
         std::string meta;
@@ -3393,13 +3396,13 @@ void HanziSync() {
                                 : view.stroke_count;
         if (strokes > 0) {
             if (!meta.empty()) {
-                meta += " · ";
+                meta += "·";
             }
             meta += std::to_string(strokes) + "画";
         }
         if (view.info != nullptr && !view.info->structure.empty()) {
             if (!meta.empty()) {
-                meta += " · ";
+                meta += "·";
             }
             meta += view.info->structure;
         }
@@ -3465,7 +3468,7 @@ void HanziSync() {
         std::string hint;
         if (!has_char) {
             hint = write_mode ? "米字格内手指滑动自由写字"
-                              : "对小智说「教我写某个字」实时获取笔顺与字典";
+                              : "对小智说「教我写某个字」";
         } else if (dict_mode) {
             if (view.info != nullptr) {
                 hint = "上下滑动阅读完整释义、组词与例句";
@@ -3769,16 +3772,17 @@ void CreateHanziPage(lv_obj_t* parent) {
 
     lv_obj_t* glyph_box =
         MakeRect(info_bar, 38, 38, ui_theme::TileEucalyptusBg(), ui_theme::kRadiusControl);
-    lv_obj_align(glyph_box, LV_ALIGN_LEFT_MID, 10, 0);
+    UiRawSetSize(glyph_box, 34, 34);
+    UiRawAlign(glyph_box, LV_ALIGN_LEFT_MID, 8, 0);
     g_hanzi_current = MakeText(glyph_box, "字", ui_theme::TextPrimary(), TextSize::kTitle, true);
     lv_obj_center(g_hanzi_current);
 
     g_hanzi_pinyin = MakeText(info_bar, "待选字", ui_theme::AccentForest(), TextSize::kBody, false);
-    lv_obj_set_width(g_hanzi_pinyin, 110);
+    lv_obj_set_width(g_hanzi_pinyin, 104);
     lv_label_set_long_mode(g_hanzi_pinyin, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_hanzi_pinyin, LV_ALIGN_LEFT_MID, 58, 0);
+    lv_obj_align(g_hanzi_pinyin, LV_ALIGN_LEFT_MID, 64, 0);
 
-    g_hanzi_meta = MakeText(info_bar, "对小智说「教我写某个字」", ui_theme::TextSecondary(),
+    g_hanzi_meta = MakeText(info_bar, "教我写某个字", ui_theme::TextSecondary(),
                             TextSize::kSmall, false);
     lv_obj_set_width(g_hanzi_meta, 206);
     lv_obj_set_style_text_align(g_hanzi_meta, LV_TEXT_ALIGN_RIGHT, 0);
@@ -3808,14 +3812,15 @@ void CreateHanziPage(lv_obj_t* parent) {
 
     /* 3. 212×212 宽大米字格画板 + 右侧快捷控制（左 52 + 216 + 20 + 136 + 右 56 = 480） */
     g_hanzi_board = MakeCard(parent, 216, 216, ui_theme::kRadiusCard);
-    lv_obj_set_pos(g_hanzi_board, 52, 184);
+    UiRawSetSize(g_hanzi_board, 172, 172);
+    UiRawSetPos(g_hanzi_board, 14, 172);
     lv_obj_set_style_clip_corner(g_hanzi_board, true, 0);
     lv_obj_clear_flag(g_hanzi_board, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
     delete g_hanzi_canvas;
     g_hanzi_canvas = new hanzi::Canvas();
     std::string board_error;
-    if (g_hanzi_canvas->Attach(g_hanzi_board, 212)) {
+    if (g_hanzi_canvas->Attach(g_hanzi_board, 168)) {
         lv_obj_center(g_hanzi_canvas->widget());
         lv_obj_add_flag(g_hanzi_canvas->widget(), LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(g_hanzi_canvas->widget(), LV_OBJ_FLAG_PRESS_LOCK);
@@ -3870,12 +3875,12 @@ void CreateHanziPage(lv_obj_t* parent) {
     lv_obj_remove_flag(g_hanzi_dict_label, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(g_hanzi_dict_card, LV_OBJ_FLAG_HIDDEN);
 
-    g_hanzi_hint = MakeText(parent, "对小智说「教我写某个字」实时获取笔顺与字典",
+    g_hanzi_hint = MakeText(parent, "对小智说「教我写某个字」",
                             ui_theme::TextSecondary(), TextSize::kSmall, true);
     lv_obj_set_width(g_hanzi_hint, 432);
     lv_obj_set_style_text_align(g_hanzi_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(g_hanzi_hint, LV_LABEL_LONG_DOT);
-    lv_obj_align(g_hanzi_hint, LV_ALIGN_TOP_MID, 0, 404);
+    lv_label_set_long_mode(g_hanzi_hint, LV_LABEL_LONG_WRAP);
+    UiRawAlign(g_hanzi_hint, LV_ALIGN_TOP_MID, 0, 346);
 
     /* 4. 底部双宽大按钮（无切字按钮，左右内缩 44px 避开 48px 物理圆角） */
     lv_obj_t* b1 = MakePrimaryButton(parent, 190, 40, "播放笔顺", OnHanziBtn1, nullptr,
@@ -4221,7 +4226,8 @@ void CreateSettingsPage(lv_obj_t* parent) {
     lv_obj_set_pos(g_theme_modal, 0, 0);
     EnableClick(g_theme_modal, OnThemeModalClose, nullptr);
 
-    lv_obj_t* tcard = MakeCard(g_theme_modal, 420, 396, ui_theme::kRadiusHero);
+    /* 1.8" 原生排版：340×416 弹层，3×2 主题卡每张 156×100，标题/说明/当前标签互不重叠 */
+    lv_obj_t* tcard = MakeCard(g_theme_modal, 444, 446, ui_theme::kRadiusHero);
     lv_obj_center(tcard);
     EnableClick(tcard, nullptr);
     lv_obj_clear_flag(tcard, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -4236,8 +4242,8 @@ void CreateSettingsPage(lv_obj_t* parent) {
         const bool selected = (i == cur_theme);
         const int col = i % 2;
         const int row = i / 2;
-        constexpr int opt_w = 186;
-        constexpr int opt_h = 84;
+        constexpr int opt_w = 204;
+        constexpr int opt_h = 107;
         lv_obj_t* opt = MakeRect(tcard, opt_w, opt_h,
                                  lv_color_hex(selected ? pal.accent_soft : pal.bg_card), 14);
         lv_obj_set_style_border_width(opt, selected ? 2 : 1, 0);
@@ -4245,7 +4251,7 @@ void CreateSettingsPage(lv_obj_t* parent) {
                                       0);
         lv_obj_set_style_border_opa(opt, LV_OPA_COVER, 0);
         ui_theme::ApplyNoShadow(opt);
-        lv_obj_set_pos(opt, 18 + col * (opt_w + 12), 52 + row * (opt_h + 10));
+        lv_obj_set_pos(opt, 13 + col * (opt_w + 9), 48 + row * (opt_h + 10));
         EnableClick(opt, OnThemeSelect, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
 
         /* 双色预览圆点（顶色渐变底 + 内圈强调色） */
@@ -4262,25 +4268,25 @@ void CreateSettingsPage(lv_obj_t* parent) {
 
         lv_obj_t* name =
             MakeText(opt, pal.name, lv_color_hex(pal.text_primary), TextSize::kSmall, false);
-        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 48, 16);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 44, 14);
 
         lv_obj_t* desc = MakeText(opt, pal.short_desc, lv_color_hex(pal.text_secondary),
                                   TextSize::kSmall, false);
-        lv_obj_set_width(desc, opt_w - 20);
-        lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
-        lv_obj_align(desc, LV_ALIGN_BOTTOM_LEFT, 10, -10);
+        lv_obj_set_width(desc, opt_w - 26);
+        lv_label_set_long_mode(desc, LV_LABEL_LONG_WRAP);
+        lv_obj_align(desc, LV_ALIGN_BOTTOM_LEFT, 10, -8);
 
         if (selected) {
-            lv_obj_t* tag = MakeRect(opt, 38, 18, lv_color_hex(pal.accent), ui_theme::kRadiusPill);
-            lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -8, 8);
+            lv_obj_t* tag = MakeRect(opt, 46, 22, lv_color_hex(pal.accent), ui_theme::kRadiusPill);
+            lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -6, 6);
             lv_obj_t* tl = MakeText(tag, "当前", ui_theme::TextInverse(), TextSize::kSmall, true);
             lv_obj_center(tl);
         }
     }
 
     lv_obj_t* th_close =
-        MakeGhostButton(tcard, 384, 40, "关闭", OnThemeModalClose, nullptr, ui_theme::kRadiusInset);
-    lv_obj_set_pos(th_close, 18, 340);
+        MakeGhostButton(tcard, 414, 38, "关闭", OnThemeModalClose, nullptr, ui_theme::kRadiusInset);
+    lv_obj_set_pos(th_close, 15, 392);
 
     lv_obj_add_flag(g_theme_modal, LV_OBJ_FLAG_HIDDEN);
     RefreshSettingsLive();
@@ -6240,7 +6246,7 @@ void RoutineRender() {
             lv_obj_set_pos(nl, 94, is_cur ? 12 : 18);
 
             if (is_cur) {
-                lv_obj_t* cur_tag = MakeText(card, "当前步骤 · 点时间可改", ui_theme::Accent(),
+                lv_obj_t* cur_tag = MakeText(card, "点时间可修改", ui_theme::Accent(),
                                              TextSize::kSmall, false);
                 lv_obj_set_width(cur_tag, 190);
                 lv_label_set_long_mode(cur_tag, LV_LABEL_LONG_DOT);
@@ -6282,23 +6288,23 @@ void RoutineRender() {
 
     /* Tab 2：喝水提醒 + 「喝好了」确认记录（明确标注仅记录确认行为） */
     const auto w = app.GetWaterConfig();
-    lv_obj_t* hero = MakeCard(g_routine_content, kW, 134, ui_theme::kRadiusHero);
+    lv_obj_t* hero = MakeCard(g_routine_content, kW, 150, ui_theme::kRadiusHero);
     lv_obj_set_pos(hero, 0, y);
 
     char wbuf[48];
     std::snprintf(wbuf, sizeof(wbuf), "今日确认喝水：%u 次",
                   static_cast<unsigned>(w.confirm_times.size()));
     lv_obj_t* wt = MakeText(hero, wbuf, ui_theme::TextPrimary(), TextSize::kTitle, true);
-    lv_obj_align(wt, LV_ALIGN_TOP_MID, 0, 14);
+    lv_obj_align(wt, LV_ALIGN_TOP_MID, 0, 12);
 
-    lv_obj_t* wnote = MakeText(hero, "仅记录孩子点击「喝好了」的确认行为，不代表真实饮水量",
+    lv_obj_t* wnote = MakeText(hero, "仅记录点击「喝好了」，不代表真实饮水量",
                                ui_theme::TextSecondary(), TextSize::kSmall, true);
-    lv_obj_align(wnote, LV_ALIGN_TOP_MID, 0, 48);
+    lv_obj_align(wnote, LV_ALIGN_TOP_MID, 0, 56);
 
     lv_obj_t* drink_btn = MakePrimaryButton(hero, 240, 44, "喝好了！记录一次", OnWaterDrankClick,
                                             nullptr, ui_theme::kRadiusPill);
-    lv_obj_align(drink_btn, LV_ALIGN_BOTTOM_MID, 0, -14);
-    y += 144;
+    lv_obj_align(drink_btn, LV_ALIGN_BOTTOM_MID, 0, -13);
+    y += 160;
 
     /* 喝水配置卡 */
     lv_obj_t* cfg = MakeCard(g_routine_content, kW, 96, ui_theme::kRadiusCard);
