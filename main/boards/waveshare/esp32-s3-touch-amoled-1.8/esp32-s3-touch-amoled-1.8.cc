@@ -2,26 +2,37 @@
 #include "display/lcd_display.h"
 #include "esp_lcd_sh8601.h"
 
-#include "codecs/es8311_audio_codec.h"
+#include "alarm_app.h"
+#include "app_ui.h"
 #include "application.h"
+#include "axp2101.h"
 #include "button.h"
+#include "codecs/es8311_audio_codec.h"
+#include "config.h"
+#include "i2c_device.h"
 #include "led/single_led.h"
 #include "mcp_server.h"
-#include "config.h"
+#include "mcp_server_adapter.h"
+#include "music_app.h"
 #include "power_save_timer.h"
-#include "axp2101.h"
-#include "i2c_device.h"
+#include "routine_app.h"
+#include "settings.h"
+#include "timer_app.h"
+#include "ui_manager.h"
 
-#include <esp_log.h>
-#include <esp_lcd_panel_vendor.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_master.h>
+#include <esp_lcd_panel_vendor.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include "board.h"
 #include "esp_io_expander_tca9554.h"
-#include "settings.h"
+#include <wifi_manager.h>
 
 #include <esp_lcd_touch_ft5x06.h>
 #include <esp_lvgl_port.h>
 #include <lvgl.h>
+#include <atomic>
 
 #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
 
@@ -45,9 +56,9 @@ public:
 
         // Enable ALDO1(MIC)
         WriteReg(0x90, 0x01);
-    
+
         WriteReg(0x64, 0x02); // CV charger voltage setting to 4.1V
-        
+
         WriteReg(0x61, 0x02); // set Main battery precharge current to 50mA
         WriteReg(0x62, 0x08); // set Main battery charger current to 400mA ( 0x08-200mA, 0x09-300mA, 0x0A-400mA )
         WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
@@ -69,49 +80,68 @@ static const sh8601_lcd_init_cmd_t vendor_specific_init[] = {
     {0x29, (uint8_t[]){0x00}, 0, 10}
 };
 
-// 在waveshare_amoled_1_8类之前添加新的显示类
 class CustomLcdDisplay : public SpiLcdDisplay {
 public:
-    CustomLcdDisplay(esp_lcd_panel_io_handle_t io_handle,
-                    esp_lcd_panel_handle_t panel_handle,
-                    int width,
-                    int height,
-                    int offset_x,
-                    int offset_y,
-                    bool mirror_x,
-                    bool mirror_y,
-                    bool swap_xy)
-        : SpiLcdDisplay(io_handle, panel_handle,
-                    width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy) {
-        // Note: UI customization should be done in SetupUI(), not in constructor
-        // to ensure lvgl objects are created before accessing them
-    }
+    CustomLcdDisplay(esp_lcd_panel_io_handle_t io_handle, esp_lcd_panel_handle_t panel_handle,
+                     int width, int height, int offset_x, int offset_y, bool mirror_x,
+                     bool mirror_y, bool swap_xy)
+        : SpiLcdDisplay(io_handle, panel_handle, width, height, offset_x, offset_y, mirror_x,
+                        mirror_y, swap_xy) {}
 
     virtual void SetupUI() override {
-        // Call parent SetupUI() first to create all lvgl objects
         SpiLcdDisplay::SetupUI();
 
         DisplayLockGuard lock(this);
-        lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
-        lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
+        constexpr int kStatusInset = 30;
+        if (top_bar_ != nullptr) {
+            lv_obj_set_style_pad_left(top_bar_, kStatusInset, 0);
+            lv_obj_set_style_pad_right(top_bar_, kStatusInset, 0);
+        }
+        if (status_bar_ != nullptr) {
+            lv_obj_set_style_pad_left(status_bar_, kStatusInset, 0);
+            lv_obj_set_style_pad_right(status_bar_, kStatusInset, 0);
+        }
+
+        const lv_font_t* page_font = status_label_ != nullptr
+                                         ? lv_obj_get_style_text_font(status_label_, LV_PART_MAIN)
+                                         : nullptr;
+        AppUi::Initialize(lv_screen_active(), page_font);
     }
 };
 
 class CustomBacklight : public Backlight {
 public:
-    CustomBacklight(esp_lcd_panel_io_handle_t panel_io) : Backlight(), panel_io_(panel_io) {}
+    CustomBacklight(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel)
+        : Backlight(), panel_io_(panel_io), panel_(panel) {}
 
 protected:
     esp_lcd_panel_io_handle_t panel_io_;
+    esp_lcd_panel_handle_t panel_;
+    bool panel_on_ = true;
 
     virtual void SetBrightnessImpl(uint8_t brightness) override {
         auto display = Board::GetInstance().GetDisplay();
         DisplayLockGuard lock(display);
-        uint8_t data[1] = {((uint8_t)((255 * brightness) / 100))};
         int lcd_cmd = 0x51;
         lcd_cmd &= 0xff;
         lcd_cmd <<= 8;
         lcd_cmd |= LCD_OPCODE_WRITE_CMD << 24;
+
+        if (brightness == 0) {
+            uint8_t data[1] = {0};
+            esp_lcd_panel_io_tx_param(panel_io_, lcd_cmd, &data, sizeof(data));
+            if (panel_on_ && panel_ != nullptr) {
+                esp_lcd_panel_disp_on_off(panel_, false);
+                panel_on_ = false;
+            }
+            return;
+        }
+
+        if (!panel_on_ && panel_ != nullptr) {
+            esp_lcd_panel_disp_on_off(panel_, true);
+            panel_on_ = true;
+        }
+        uint8_t data[1] = {static_cast<uint8_t>((255 * brightness) / 100)};
         esp_lcd_panel_io_tx_param(panel_io_, lcd_cmd, &data, sizeof(data));
     }
 };
@@ -121,97 +151,56 @@ private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     Pmic* pmic_ = nullptr;
     Button boot_button_;
-    CustomLcdDisplay* display_;
-    CustomBacklight* backlight_;
+    CustomLcdDisplay* display_ = nullptr;
+    CustomBacklight* backlight_ = nullptr;
     esp_io_expander_handle_t io_expander = NULL;
-    PowerSaveTimer* power_save_timer_;
-    int last_discharging_ = -1;  // -1 = unknown, 0 = charging (always-on), 1 = discharging
+    PowerSaveTimer* power_save_timer_ = nullptr;
+    std::atomic<bool> screen_sleeping_{false};
 
-    // Standalone dim-only timer used while charging. PowerSaveTimer is
-    // disabled on the charger so wake word detection isn't disturbed by its
-    // sleep callbacks; this lightweight timer applies just the visual dim
-    // (low brightness + sleepy emoji) on its own.
-    esp_timer_handle_t dim_timer_ = nullptr;
-    int dim_ticks_ = 0;
-    bool dimmed_ = false;
-    bool dim_timer_running_ = false;
-    static constexpr int kDimSeconds = 60;
+    bool IsDesktopActive() const {
+        const auto timer = TimerApp::GetInstance().Get();
+        if (timer.running || timer.reminding) {
+            return true;
+        }
+        if (AlarmApp::GetInstance().IsRinging()) {
+            return true;
+        }
+        if (routine::RoutineApp::GetInstance().HasActivePrompt()) {
+            return true;
+        }
+        const auto music_status = music::MusicApp::Get().status();
+        if (music_status == music::Status::kPlaying || music_status == music::Status::kBuffering ||
+            music_status == music::Status::kSearching) {
+            return true;
+        }
+        return false;
+    }
 
     void InitializePowerSaveTimer() {
-        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
+        // 仅息屏待机，不自动关机（cpu_max_freq=-1 保持 WakeNet 语音唤醒与麦克风持续工作）。
+        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
         power_save_timer_->OnEnterSleepMode([this]() {
-            GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(20);
+            if (IsDesktopActive()) {
+                power_save_timer_->WakeUp();
+                return;
+            }
+            screen_sleeping_.store(true);
+            ESP_LOGI(TAG, "Entering black-screen standby (wake word remains active)");
+            GetBacklight()->SetBrightness(0);
         });
         power_save_timer_->OnExitSleepMode([this]() {
-            GetDisplay()->SetPowerSaveMode(false);
+            screen_sleeping_.store(false);
+            ESP_LOGI(TAG, "Waking screen from black-screen standby");
             GetBacklight()->RestoreBrightness();
+            if (display_ != nullptr) {
+                DisplayLockGuard lock(display_);
+                lv_obj_invalidate(lv_screen_active());
+            }
         });
         power_save_timer_->OnShutdownRequest([this]() {
-            pmic_->PowerOff();
+            ESP_LOGI(TAG, "Idle auto-shutdown ignored to keep voice wake-up available");
         });
         power_save_timer_->SetEnabled(true);
-    }
-
-    void InitializeDimTimer() {
-        esp_timer_create_args_t args = {
-            .callback = [](void* arg) {
-                auto self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg);
-                self->DimTick();
-            },
-            .arg = this,
-            .dispatch_method = ESP_TIMER_TASK,
-            .name = "dim_tick",
-            .skip_unhandled_events = true,
-        };
-        ESP_ERROR_CHECK(esp_timer_create(&args, &dim_timer_));
-    }
-
-    void ApplyDim(bool on) {
-        Application::GetInstance().Schedule([this, on]() {
-            if (on) {
-                ESP_LOGI(TAG, "Dim mode (always-on)");
-                GetDisplay()->SetPowerSaveMode(true);
-                GetBacklight()->SetBrightness(20);
-            } else {
-                GetDisplay()->SetPowerSaveMode(false);
-                GetBacklight()->RestoreBrightness();
-            }
-        });
-    }
-
-    void DimTick() {
-        if (!Application::GetInstance().CanEnterSleepMode()) {
-            // Activity (conversation, button) — restore display and reset.
-            dim_ticks_ = 0;
-            if (dimmed_) {
-                dimmed_ = false;
-                ApplyDim(false);
-            }
-            return;
-        }
-        dim_ticks_++;
-        if (dim_ticks_ >= kDimSeconds && !dimmed_) {
-            dimmed_ = true;
-            ApplyDim(true);
-        }
-    }
-
-    void StartDimTimer() {
-        if (dim_timer_running_) return;
-        dim_ticks_ = 0;
-        esp_timer_start_periodic(dim_timer_, 1000000);
-        dim_timer_running_ = true;
-    }
-
-    void StopDimTimer() {
-        if (!dim_timer_running_) return;
-        esp_timer_stop(dim_timer_);
-        dim_timer_running_ = false;
-        if (dimmed_) {
-            dimmed_ = false;
-            ApplyDim(false);
-        }
     }
 
     void InitializeCodecI2c() {
@@ -233,18 +222,18 @@ private:
 
     void InitializeTca9554(void) {
         esp_err_t ret = esp_io_expander_new_i2c_tca9554(codec_i2c_bus_, I2C_ADDRESS, &io_expander);
-        if(ret != ESP_OK)
+        if (ret != ESP_OK)
             ESP_LOGE(TAG, "TCA9554 create returned error");
-        ret = esp_io_expander_set_dir(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 |IO_EXPANDER_PIN_NUM_2, IO_EXPANDER_OUTPUT);
+        ret = esp_io_expander_set_dir(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2, IO_EXPANDER_OUTPUT);
         ret |= esp_io_expander_set_dir(io_expander, IO_EXPANDER_PIN_NUM_4, IO_EXPANDER_INPUT);
         ESP_ERROR_CHECK(ret);
-        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1|IO_EXPANDER_PIN_NUM_2, 1);
+        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2, 1);
         ESP_ERROR_CHECK(ret);
         vTaskDelay(pdMS_TO_TICKS(100));
-        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1|IO_EXPANDER_PIN_NUM_2, 0);
+        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2, 0);
         ESP_ERROR_CHECK(ret);
         vTaskDelay(pdMS_TO_TICKS(300));
-        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1|IO_EXPANDER_PIN_NUM_2, 1);
+        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2, 1);
         ESP_ERROR_CHECK(ret);
     }
 
@@ -267,6 +256,9 @@ private:
 
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
+            if (power_save_timer_ != nullptr) {
+                power_save_timer_->WakeUp();
+            }
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -274,6 +266,15 @@ private:
             }
             app.ToggleChatState();
         });
+
+#if CONFIG_USE_DEVICE_AEC
+        boot_button_.OnDoubleClick([this]() {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateIdle) {
+                app.SetAecMode(app.GetAecMode() == kAecOff ? kAecOnDeviceSide : kAecOff);
+            }
+        });
+#endif
     }
 
     void InitializeSH8601Display() {
@@ -298,7 +299,7 @@ private:
         const sh8601_vendor_config_t vendor_config = {
             .init_cmds = &vendor_specific_init[0],
             .init_cmds_size = sizeof(vendor_specific_init) / sizeof(sh8601_lcd_init_cmd_t),
-            .flags ={
+            .flags = {
                 .use_qspi_interface = 1,
             }
         };
@@ -316,15 +317,37 @@ private:
         esp_lcd_panel_invert_color(panel, false);
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
         esp_lcd_panel_disp_on_off(panel, true);
-        display_ = new CustomLcdDisplay(panel_io, panel,
-                                    DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
-        backlight_ = new CustomBacklight(panel_io);
+        display_ = new CustomLcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                        DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
+                                        DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        backlight_ = new CustomBacklight(panel_io, panel);
         backlight_->RestoreBrightness();
     }
 
-    void InitializeTouch()
-    {
-        esp_lcd_touch_handle_t tp;
+    static void OnTouchPressedCb(lv_event_t* e) {
+        auto* self =
+            static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(lv_event_get_user_data(e));
+        if (self == nullptr) {
+            return;
+        }
+        const bool was_sleeping = self->screen_sleeping_.exchange(false);
+        Application::GetInstance().Schedule([self]() {
+            if (self->power_save_timer_ != nullptr) {
+                self->power_save_timer_->WakeUp();
+            }
+        });
+        if (was_sleeping) {
+            // 息屏后首次触摸仅用于亮屏，吞掉本次点击防止误触隐藏控件。
+            lv_indev_t* indev = static_cast<lv_indev_t*>(lv_event_get_target(e));
+            if (indev != nullptr) {
+                lv_indev_wait_release(indev);
+                lv_indev_reset(indev, nullptr);
+            }
+        }
+    }
+
+    void InitializeTouch() {
+        esp_lcd_touch_handle_t tp = nullptr;
         esp_lcd_touch_config_t tp_cfg = {
             .x_max = DISPLAY_WIDTH,
             .y_max = DISPLAY_HEIGHT,
@@ -356,36 +379,55 @@ private:
         ESP_LOGI(TAG, "Initialize touch controller");
         ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_ft5x06(tp_io_handle, &tp_cfg, &tp));
         const lvgl_port_touch_cfg_t touch_cfg = {
-            .disp = lv_display_get_default(), 
+            .disp = lv_display_get_default(),
             .handle = tp,
         };
-        lvgl_port_add_touch(&touch_cfg);
+        lv_indev_t* touch_indev = lvgl_port_add_touch(&touch_cfg);
+        if (touch_indev != nullptr) {
+            DisplayLockGuard lock(display_);
+            lv_indev_add_event_cb(touch_indev, OnTouchPressedCb, LV_EVENT_PRESSED, this);
+        }
         ESP_LOGI(TAG, "Touch panel initialized successfully");
     }
 
     // 初始化工具
     void InitializeTools() {
-        auto &mcp_server = McpServer::GetInstance();
+        auto& mcp_server = McpServer::GetInstance();
         mcp_server.AddTool("self.system.reconfigure_wifi",
-            "End this conversation and enter WiFi configuration mode.\n"
-            "**CAUTION** You must ask the user to confirm this action.",
-            PropertyList(), [this](const PropertyList& properties) {
-                EnterWifiConfigMode();
-                return true;
-            });
+                           "End this conversation and enter WiFi configuration mode.\n"
+                           "**CAUTION** You must ask the user to confirm this action.",
+                           PropertyList(), [this](const PropertyList& properties) {
+                               EnterWifiConfigMode();
+                               return true;
+                           });
+
+        // 应用工具统一注册（计时器 / 闹钟 / 天气 / 汉字 / 音乐）。
+        RegisterAppMcpTools(mcp_server);
     }
 
 public:
-    WaveshareEsp32s3TouchAMOLED1inch8() :
-        boot_button_(BOOT_BUTTON_GPIO) {
-        InitializePowerSaveTimer();
-        InitializeDimTimer();
+    WaveshareEsp32s3TouchAMOLED1inch8() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeCodecI2c();
         InitializeTca9554();
         InitializeAxp2101();
+        InitializePowerSaveTimer();
         InitializeSpi();
         InitializeSH8601Display();
         InitializeTouch();
+        UiManager::GetInstance().SetActivityCallback([this]() {
+            Application::GetInstance().Schedule([this]() {
+                if (power_save_timer_ != nullptr) {
+                    power_save_timer_->WakeUp();
+                }
+            });
+        });
+        Application::GetInstance().RegisterStateChangeCallback(
+            [this](DeviceState /*old_state*/, DeviceState new_state) {
+                if (new_state != kDeviceStateIdle && power_save_timer_ != nullptr) {
+                    power_save_timer_->WakeUp();
+                }
+            });
+        AppUi::SetReconfigureWifiCallback([this]() { EnterWifiConfigMode(); });
         InitializeButtons();
         InitializeTools();
     }
@@ -406,32 +448,29 @@ public:
     }
 
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
+        if (pmic_ == nullptr) {
+            return false;
+        }
         charging = pmic_->IsCharging();
         discharging = pmic_->IsDischarging();
-        int discharging_state = discharging ? 1 : 0;
-        if (discharging_state != last_discharging_) {
-            // On charger: disable PowerSaveTimer so its sleep-mode callbacks
-            // (which on this board appear to disrupt the AFE / audio pipeline)
-            // never fire. Run the standalone dim timer instead for the
-            // brightness + sleepy-emoji UX. On battery: reverse — disable dim
-            // timer, re-enable PowerSaveTimer (60s sleep, 5min auto-shutdown).
-            power_save_timer_->SetEnabled(discharging);
-            if (discharging) {
-                StopDimTimer();
-                ESP_LOGI(TAG, "Always-on disabled (battery)");
-            } else {
-                StartDimTimer();
-                ESP_LOGI(TAG, "Always-on enabled (charging)");
-            }
-            last_discharging_ = discharging_state;
-        }
-
         level = pmic_->GetBatteryLevel();
         return true;
     }
 
+    virtual void StartNetwork() override {
+        WifiBoard::StartNetwork();
+        Settings ui_settings("ui", false);
+        if (!ui_settings.GetBool("wifi_enabled", true) && !IsInWifiConfigMode()) {
+            if (connect_timer_ != nullptr) {
+                esp_timer_stop(connect_timer_);
+            }
+            WifiManager::GetInstance().StopStation();
+            ESP_LOGI(TAG, "Wi-Fi station kept disabled per saved user setting");
+        }
+    }
+
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
-        if (level != PowerSaveLevel::LOW_POWER) {
+        if (level != PowerSaveLevel::LOW_POWER && power_save_timer_ != nullptr) {
             power_save_timer_->WakeUp();
         }
         WifiBoard::SetPowerSaveLevel(level);
