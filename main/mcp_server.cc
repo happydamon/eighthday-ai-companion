@@ -5,11 +5,13 @@
 
 #include "mcp_server.h"
 #include <esp_app_desc.h>
-#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_pthread.h>
+#ifdef ESP_PLATFORM
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -44,10 +46,6 @@ void McpServer::AddCommonTools() {
 
     // Backup the original tools list and restore it after adding the common tools.
     auto original_tools = std::move(tools_);
-    auto has_original_tool = [&original_tools](const char* name) {
-        return std::any_of(original_tools.begin(), original_tools.end(),
-                           [name](const auto& tool) { return tool->name() == name; });
-    };
     auto& board = Board::GetInstance();
 
     // Do not add custom tools here.
@@ -91,6 +89,10 @@ void McpServer::AddCommonTools() {
     }
 
 #ifdef HAVE_LVGL
+    auto has_original_tool = [&original_tools](const char* name) {
+        return std::any_of(original_tools.begin(), original_tools.end(),
+                           [name](const auto& tool) { return tool->name() == name; });
+    };
     auto display = board.GetDisplay();
     if (display && display->GetTheme() != nullptr && !has_original_tool("self.screen.set_theme")) {
         AddTool("self.screen.set_theme",
@@ -769,8 +771,9 @@ void McpServer::DoToolCall(McpRequestContext context, McpTool* tool, const cJSON
         ReplyResult(context, *result, response_sender);
     };
 
+#ifdef ESP_PLATFORM
     if (tool->run_async()) {
-        /* 耗时/网络等待类工具在独立 PSRAM 后台任务运行，绝不阻塞 Application 主事件循环与唤醒词。
+        /* 耗时/网络等待类工具在独立后台任务运行，绝不阻塞 Application 主事件循环与唤醒词。
          */
         struct AsyncRunner {
             enum : size_t { kMaxQueue = 8 };
@@ -826,6 +829,7 @@ void McpServer::DoToolCall(McpRequestContext context, McpTool* tool, const cJSON
         ESP_LOGW(TAG, "mcp_async queue full/unavailable for %s, falling back to main loop",
                  tool->name().c_str());
     }
+#endif
 
     // Reuse the existing application task. Context owns ID/vision after input JSON is destroyed.
     Application::GetInstance().Schedule(std::move(execute));
